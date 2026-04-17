@@ -5,7 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Docker Care - Setup</title>
   <style>
-    :root { color-scheme: light; }
+    :root {
+      color-scheme: light;
+      --primary: #0066cc;
+      --primary-dark: #0052a3;
+      --surface: var(--surface);
+      --surface-soft: var(--surface-soft);
+      --border: #d0d5dd;
+      --text: #1e2430;
+      --text-secondary: #475467;
+      --text-tertiary: #667085;
+      --danger: #b42318;
+    }
     body {
       font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
       margin: 0;
@@ -13,11 +24,11 @@
       display: grid;
       place-items: center;
       background: linear-gradient(140deg, #eef7f5, #f4fbf8 40%, #f7fcff);
-      color: #1e2430;
+      color: var(--text);
     }
     .card {
       width: min(460px, calc(100% - 2rem));
-      background: #fff;
+      background: var(--surface);
       border-radius: 14px;
       box-shadow: 0 12px 28px rgba(10, 20, 30, 0.08);
       padding: 1.2rem 1.2rem 1.3rem;
@@ -25,11 +36,11 @@
     .lang-switch {
       display: inline-flex;
       gap: 0.25rem;
-      border: 1px solid #d0d5dd;
+      border: 1px solid var(--border);
       border-radius: 999px;
       padding: 0.15rem 0.3rem;
       margin-bottom: 0.75rem;
-      background: #fcfcfd;
+      background: var(--surface-soft);
     }
     .lang-switch a {
       text-decoration: none;
@@ -41,12 +52,12 @@
     }
     .lang-switch a:hover { background: #eef2f7; }
     h1 { margin: 0 0 0.35rem; font-size: 1.25rem; }
-    p { margin: 0 0 1rem; color: #667085; }
+    p { margin: 0 0 1rem; color: var(--text-tertiary); }
     .error {
       margin-bottom: 0.8rem;
       border: 1px solid #fecaca;
-      background: #fff1f2;
-      color: #9f1239;
+      background: var(--surface)1f2;
+      color: var(--danger);
       border-radius: 8px;
       padding: 0.55rem 0.65rem;
       font-size: 0.9rem;
@@ -59,7 +70,7 @@
     }
     input {
       width: 100%;
-      border: 1px solid #d0d5dd;
+      border: 1px solid var(--border);
       border-radius: 8px;
       padding: 0.5rem 0.65rem;
       box-sizing: border-box;
@@ -71,13 +82,13 @@
       border: 0;
       border-radius: 8px;
       padding: 0.62rem 0.7rem;
-      background: #0f766e;
-      color: #fff;
+      background: var(--primary);
+      color: var(--surface);
       font-size: 0.95rem;
       font-weight: 700;
       cursor: pointer;
     }
-    button:hover { background: #115e59; }
+    button:hover { background: var(--primary-dark); }
   </style>
 </head>
 <body>

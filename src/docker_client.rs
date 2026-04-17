@@ -31,6 +31,8 @@ pub struct Row {
     pub dns_name: String,
     /// Puertos expuestos/publicados del contenedor.
     pub ports: String,
+    /// Proyecto docker-compose al que pertenece el contenedor, si existe.
+    pub compose_project: Option<String>,
 }
 
 /// Crea una conexion al daemon Docker usando configuracion local por defecto.
@@ -116,6 +118,12 @@ async fn build_row(docker: &Docker, container: ContainerSummary) -> Row {
     let status = container.status.unwrap_or_else(|| "sin estado".to_string());
     let ports = format_ports(container.ports);
 
+    let compose_project = container
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get("com.docker.compose.project"))
+        .map(|s| s.clone());
+
     let inspect = inspect_container(docker, &full_id).await;
 
     let health = health_from_inspect(&inspect).unwrap_or_else(|| "No disponible".to_string());
@@ -133,6 +141,7 @@ async fn build_row(docker: &Docker, container: ContainerSummary) -> Row {
         health_class,
         dns_name,
         ports,
+        compose_project,
     }
 }
 

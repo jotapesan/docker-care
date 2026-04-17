@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="{{ lang_code }}">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% if is_en %}Configuration - Docker Care{% else %}Configuración - Docker Care{% endif %}</title>
+    <style>
+        :root {
+            color-scheme: light;
+            --primary: #0066cc;
+            --primary-dark: #0052a3;
+            --surface: #fff;
+            --surface-soft: #fcfcfd;
+            --border: #d0d5dd;
+            --border-light: #eef0f4;
+            --text: #1e2430;
+            --text-secondary: #475467;
+            --text-tertiary: #667085;
+            --bg: #f7f8fb;
+            --success: #107f4f;
+            --warning: #b54708;
+            --danger: #b42318;
+        }
+        
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        
+        html { font-size: 16px; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            line-height: 1.5;
+        }
+        
+        .container {
+            max-width: 700px;
+            margin: 0 auto;
+            padding: 2rem 1rem;
+        }
+        
+        .card {
+            background: var(--surface);
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(10, 20, 30, 0.08);
+            padding: 2rem;
+            margin-bottom: 1.5rem;
+        }
+        
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            margin-bottom: 2rem;
+            flex-wrap: wrap;
+        }
+        
+        h1 {
+            font-size: 1.75rem;
+            font-weight: 700;
+            color: var(--text);
+        }
+        
+        h2 {
+            font-size: 1.2rem;
+            font-weight: 700;
+            color: var(--text);
+        }
+        
+        .lang-switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 0.25rem 0.5rem;
+            background: var(--surface-soft);
+        }
+        
+        .lang-switch a {
+            text-decoration: none;
+            color: var(--text-secondary);
+            font-size: 0.85rem;
+            font-weight: 700;
+            padding: 0.4rem 0.6rem;
+            border-radius: 999px;
+            transition: all 0.2s;
+        }
+        
+        .lang-switch a:hover, .lang-switch a.active {
+            background: var(--primary);
+            color: white;
+        }
+        
+        .alert {
+            padding: 1rem;
+            border-radius: 8px;
+            margin-bottom: 1.5rem;
+            border-left: 4px solid;
+            display: flex;
+            gap: 0.75rem;
+            align-items: flex-start;
+        }
+        
+        .alert-error {
+            background: #fee;
+            border-color: var(--danger);
+            color: var(--danger);
+        }
+        
+        .alert-info {
+            background: #e6f0ff;
+            border-color: var(--primary);
+            color: var(--primary);
+        }
+        
+        .alert strong { font-weight: 700; display: block; margin-bottom: 0.25rem; }
+        
+        .form-group {
+            margin-bottom: 1.5rem;
+        }
+        
+        label {
+            display: block;
+            font-weight: 600;
+            font-size: 0.95rem;
+            color: var(--text);
+            margin-bottom: 0.5rem;
+        }
+        
+        input, select, textarea {
+            width: 100%;
+            padding: 0.75rem;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            font-size: 1rem;
+            font-family: inherit;
+            color: var(--text);
+            background: var(--surface-soft);
+            transition: all 0.2s;
+        }
+        
+        input:focus, select:focus, textarea:focus {
+            outline: none;
+            border-color: var(--primary);
+            background: var(--surface);
+            box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.1);
+        }
+        
+        input:disabled, select:disabled {
+            background: var(--border-light);
+            color: var(--text-tertiary);
+            cursor: not-allowed;
+        }
+        
+        .code-block {
+            background: var(--border-light);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 1rem;
+            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            font-size: 0.9rem;
+            color: var(--text);
+            word-break: break-all;
+            overflow-x: auto;
+        }
+        
+        .help-text {
+            font-size: 0.9rem;
+            color: var(--text-tertiary);
+            margin-top: 0.5rem;
+            line-height: 1.4;
+        }
+        
+        .button-group {
+            display: flex;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+        
+        button, .button {
+            padding: 0.75rem 1.5rem;
+            border: none;
+            border-radius: 8px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.5rem;
+        }
+        
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+            flex: 1;
+            min-width: 200px;
+        }
+        
+        .btn-primary:hover {
+            background: var(--primary-dark);
+            box-shadow: 0 4px 12px rgba(0, 102, 204, 0.3);
+        }
+        
+        .btn-secondary {
+            background: var(--surface-soft);
+            color: var(--text);
+            border: 1px solid var(--border);
+        }
+        
+        .btn-secondary:hover {
+            background: var(--border-light);
+        }
+        
+        .footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            padding-top: 1.5rem;
+            border-top: 1px solid var(--border);
+            margin-top: 2rem;
+            flex-wrap: wrap;
+        }
+        
+        .footer a {
+            color: var(--primary);
+            text-decoration: none;
+            font-weight: 600;
+            transition: color 0.2s;
+        }
+        
+        .footer a:hover { color: var(--primary-dark); }
+        .footer a:after { content: ' →'; }
+        .footer a:last-child:after { content: ''; }
+        
+        .divider { color: var(--border); margin: 0 0.5rem; }
+        
+        hr { border: none; border-top: 1px solid var(--border); }
+        
+        @media (max-width: 600px) {
+            .container { padding: 1rem 1rem; }
+            .card { padding: 1.5rem; }
+            .header { flex-direction: column; align-items: flex-start; }
+            h1 { font-size: 1.5rem; }
+            .button-group { flex-direction: column; }
+            .btn-primary { flex: none; width: 100%; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <div class="header">
+                <h1>{% if is_en %}Configuration{% else %}Configuración{% endif %}</h1>
+                <div class="lang-switch">
+                    <a href="?lang=es" {% if !is_en %}class="active"{% endif %}>ES</a>
+                    <a href="?lang=en" {% if is_en %}class="active"{% endif %}>EN</a>
+                </div>
+            </div>
+
+            {% if let Some(error) = error %}
+            <div class="alert alert-error">
+                <strong>{% if is_en %}Error{% else %}Error{% endif %}:</strong>
+                {{ error }}
+            </div>
+            {% endif %}
+
+            <form method="post">
+                <div class="form-group">
+                    <label for="mode">{% if is_en %}Instance Mode{% else %}Modo de Instancia{% endif %}</label>
+                    <select name="mode" id="mode">
+                        <option value="node" {% if mode == "node" %}selected{% endif %}>
+                            {% if is_en %}Node (reports to coordinator){% else %}Nodo (reporta al coordinador){% endif %}
+                        </option>
+                        <option value="coordinator" {% if mode == "coordinator" %}selected{% endif %}>
+                            {% if is_en %}Coordinator (monitors nodes){% else %}Coordinador (monitorea nodos){% endif %}
+                        </option>
+                    </select>
+                    <p class="help-text">
+                        {% if is_en %}
+                        Select "Node" if this instance reports to a coordinator, or "Coordinator" if it manages multiple nodes.
+                        {% else %}
+                        Selecciona "Nodo" si esta instancia reporta a un coordinador, o "Coordinador" si administra múltiples nodos.
+                        {% endif %}
+                    </p>
+                </div>
+
+                <div class="form-group">
+                    <label for="api_key">{% if is_en %}API Key (Current){% else %}Clave API (Actual){% endif %}</label>
+                    <div class="code-block">{{ api_key }}</div>
+                    <p class="help-text">
+                        {% if is_en %}
+                        This is your instance's unique API key for authentication. Keep it secure.
+                        {% else %}
+                        Esta es la clave API única de tu instancia para autenticación. Mantenerla segura.
+                        {% endif %}
+                    </p>
+                </div>
+
+                <div class="form-group">
+                    <label for="new_key">{% if is_en %}Generate New API Key (optional){% else %}Generar Nueva Clave API (opcional){% endif %}</label>
+                    <input 
+                        type="text" 
+                        id="new_key"
+                        name="new_api_key" 
+                        placeholder="{% if is_en %}Leave empty to keep current{% else %}Dejar vacío para mantener actual{% endif %}" 
+                    />
+                    <p class="help-text">
+                        {% if is_en %}
+                        Leave empty to keep your current API key. Changing it will invalidate previous keys.
+                        {% else %}
+                        Dejar vacío para mantener tu clave actual. Cambiarla invalidará claves anteriores.
+                        {% endif %}
+                    </p>
+                </div>
+
+                <div class="button-group">
+                    <button type="submit" class="btn-primary">
+                        {% if is_en %}Update Configuration{% else %}Actualizar Configuración{% endif %}
+                    </button>
+                </div>
+            </form>
+
+            {% if mode == "node" %}
+            <hr style="margin: 2rem 0;" />
+            
+            <div style="margin-top: 2rem;">
+                <h2>
+                    {% if is_en %}Register with Coordinator{% else %}Registrarse con Coordinador{% endif %}
+                </h2>
+                <p class="help-text" style="margin-bottom: 1.5rem; margin-top: 1rem;">
+                    {% if is_en %}
+                    Enter the coordinator's IP address and API key to connect this node to a coordinator for centralized monitoring.
+                    {% else %}
+                    Ingresa la dirección IP y clave API del coordinador para conectar este nodo a un coordinador para monitoreo centralizado.
+                    {% endif %}
+                </p>
+
+                <form method="post" action="/api/register-node">
+                    <div class="form-group">
+                        <label for="coordinator_ip">{% if is_en %}Coordinator IP Address{% else %}Dirección IP del Coordinador{% endif %}</label>
+                        <input 
+                            type="text" 
+                            id="coordinator_ip"
+                            name="ip" 
+                            placeholder="192.168.1.100" 
+                            required
+                        />
+                        <p class="help-text">
+                            {% if is_en %}
+                            The IP address or hostname of the coordinator node.
+                            {% else %}
+                            La dirección IP o nombre de host del nodo coordinador.
+                            {% endif %}
+                        </p>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="coordinator_api_key">{% if is_en %}Coordinator API Key{% else %}Clave API del Coordinador{% endif %}</label>
+                        <input 
+                            type="password" 
+                            id="coordinator_api_key"
+                            name="api_key" 
+                            placeholder="{% if is_en %}Paste the coordinator's API key{% else %}Pega la clave API del coordinador{% endif %}" 
+                            required
+                        />
+                        <p class="help-text">
+                            {% if is_en %}
+                            The API key of the coordinator (found in its Configuration page).
+                            {% else %}
+                            La clave API del coordinador (encontrada en su página de Configuración).
+                            {% endif %}
+                        </p>
+                    </div>
+
+                    <div class="button-group">
+                        <button type="submit" class="btn-primary" style="background: #107f4f;">
+                            {% if is_en %}Register with Coordinator{% else %}Registrarse con Coordinador{% endif %}
+                        </button>
+                    </div>
+                </form>
+            </div>
+            {% endif %}
+
+            <div class="footer">
+                <a href="/status">{% if is_en %}Back to Status{% else %}Volver a Estado{% endif %}</a>
+                {% if mode == "coordinator" %}
+                <span class="divider">·</span>
+                <a href="/nodes">{% if is_en %}Manage Nodes{% else %}Administrar Nodos{% endif %}</a>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</body>
+</html>

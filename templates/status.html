@@ -130,6 +130,93 @@
     .warn { color: #b54708; font-weight: 600; }
     .na { color: #667085; font-weight: 600; }
     .empty { color: #667085; font-style: italic; }
+
+    /* --- Compose groups --- */
+    .compose-group {
+      margin-bottom: 1.2rem;
+      border: 1px solid #e4e7ec;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .compose-group summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 0.7rem 1rem;
+      background: #f2f4f7;
+      font-weight: 700;
+      font-size: 0.95rem;
+      color: #1e2430;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      user-select: none;
+    }
+    .compose-group summary::-webkit-details-marker { display: none; }
+    .compose-group summary::before {
+      content: '▶';
+      font-size: 0.7rem;
+      transition: transform 0.15s;
+      display: inline-block;
+    }
+    .compose-group[open] > summary::before { transform: rotate(90deg); }
+    .compose-group .group-table-wrap { overflow-x: auto; }
+
+    /* --- Unmanaged cards --- */
+    .unmanaged-section { margin-top: 1.4rem; }
+    .unmanaged-title {
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #667085;
+      margin-bottom: 0.7rem;
+    }
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 0.75rem;
+    }
+    @media (max-width: 640px) {
+      .cards-grid { grid-template-columns: 1fr; }
+    }
+    .container-card {
+      border: 1px solid #e4e7ec;
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+    }
+    .container-card .card-name {
+      font-weight: 700;
+      font-size: 0.95rem;
+      color: #1e2430;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .container-card .card-row {
+      display: flex;
+      align-items: baseline;
+      gap: 0.4rem;
+      font-size: 0.82rem;
+    }
+    .container-card .card-label {
+      color: #667085;
+      flex-shrink: 0;
+    }
+    .container-card .card-value {
+      color: #344054;
+      word-break: break-all;
+    }
+    .container-card .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 0.4rem;
+      gap: 0.5rem;
+    }
   </style>
 </head>
 <body>
@@ -142,17 +229,18 @@
         <a href="/status?lang=en">EN</a>
       </div>
       <span class="user-chip">{% if is_en %}User{% else %}Usuario{% endif %}: {{ current_username }}</span>
-      <form method="get" action="/status">
+      <form method="get" action="/status" style="display: inline;">
         <button type="submit" class="reload-btn">{% if is_en %}Reload{% else %}Recargar{% endif %}</button>
       </form>
-      <form method="post" action="/logout">
+      <a href="/config" class="action-btn" style="text-decoration: none; display: inline-block;">{% if is_en %}Config{% else %}Configuración{% endif %}</a>
+      <form method="post" action="/logout" style="display: inline;">
         <button type="submit" class="logout-btn">{% if is_en %}Logout{% else %}Cerrar sesion{% endif %}</button>
       </form>
     </div>
   </div>
   <p>{% if is_en %}Generated{% else %}Generado{% endif %}: {{ generated_at }}</p>
 
-  {% if rows.is_empty() %}
+  {% if host_groups.is_empty() && unmanaged.is_empty() %}
   <p class="empty">{% if is_en %}No running containers found.{% else %}No hay contenedores en ejecucion.{% endif %}</p>
   {% else %}
   <div class="toolbar">
@@ -162,51 +250,108 @@
       type="search"
       placeholder="{% if is_en %}Filter by container name{% else %}Filtrar por nombre de contenedor{% endif %}"
       aria-label="{% if is_en %}Filter by container name{% else %}Filtrar por nombre de contenedor{% endif %}"
-    />   
+    />
   </div>
-  <table>
-    <thead>
-      <tr>
-        <th>{% if is_en %}Name{% else %}Nombre{% endif %}</th>
-        <th>ID</th>
-        <th>DNS</th>
-        <th>{% if is_en %}Image{% else %}Imagen{% endif %}</th>
-        <th>{% if is_en %}Ports{% else %}Puertos{% endif %}</th>
-        <th>{% if is_en %}Status{% else %}Estado{% endif %}</th>
-        <th>{% if is_en %}Health{% else %}Salud{% endif %}</th>
-        <th>{% if is_en %}Action{% else %}Accion{% endif %}</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.name }}</td>
-        <td><code>{{ row.id }}</code></td>
-        <td><code>{{ row.dns_name }}</code></td>
-        <td>{{ row.image }}</td>
-        <td>{{ row.ports }}</td>
-        <td>{{ row.status }}</td>
-        <td class="{{ row.health_class }}">{{ row.health }}</td>
-        <td>
+
+  {% for group in host_groups %}
+  <details class="compose-group" open>
+    <summary>{{ group.hostname }} <span style="font-weight:400;color:#667085;">({{ group.rows.len() }})</span></summary>
+    <div class="group-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{% if is_en %}Name{% else %}Nombre{% endif %}</th>
+            <th>ID</th>
+            <th>DNS</th>
+            <th>{% if is_en %}Image{% else %}Imagen{% endif %}</th>
+            <th>{% if is_en %}Ports{% else %}Puertos{% endif %}</th>
+            <th>{% if is_en %}Status{% else %}Estado{% endif %}</th>
+            <th>{% if is_en %}Health{% else %}Salud{% endif %}</th>
+            <th>{% if is_en %}Action{% else %}Accion{% endif %}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in group.rows %}
+          <tr>
+            <td>{{ row.name }}</td>
+            <td><code>{{ row.id }}</code></td>
+            <td><code>{{ row.dns_name }}</code></td>
+            <td>{{ row.image }}</td>
+            <td>{{ row.ports }}</td>
+            <td>{{ row.status }}</td>
+            <td class="{{ row.health_class }}">{{ row.health }}</td>
+            <td>
+              <form method="post" action="/containers/{{ row.full_id }}/restart" onsubmit="return confirm('{% if is_en %}Restart container{% else %}Reiniciar contenedor{% endif %} {{ row.name }}?');">
+                <button type="submit" class="action-btn">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endfor %}
+
+  {% if !unmanaged.is_empty() %}
+  <div class="unmanaged-section">
+    <div class="unmanaged-title">{% if is_en %}Unmanaged containers{% else %}Contenedores no manejados{% endif %} ({{ unmanaged.len() }})</div>
+    <div class="cards-grid" id="unmanaged-cards">
+      {% for row in unmanaged %}
+      <div class="container-card" data-name="{{ row.name }}">
+        <div class="card-name" title="{{ row.name }}">{{ row.name }}</div>
+        <div class="card-row">
+          <span class="card-label">ID</span>
+          <code class="card-value">{{ row.id }}</code>
+        </div>
+        <div class="card-row">
+          <span class="card-label">{% if is_en %}Image{% else %}Imagen{% endif %}</span>
+          <span class="card-value">{{ row.image }}</span>
+        </div>
+        <div class="card-row">
+          <span class="card-label">DNS</span>
+          <code class="card-value">{{ row.dns_name }}</code>
+        </div>
+        {% if row.ports != "N/A" %}
+        <div class="card-row">
+          <span class="card-label">{% if is_en %}Ports{% else %}Puertos{% endif %}</span>
+          <span class="card-value">{{ row.ports }}</span>
+        </div>
+        {% endif %}
+        <div class="card-footer">
+          <span class="card-row" style="gap:0.3rem;">
+            <span class="card-label">{% if is_en %}Status{% else %}Estado{% endif %}</span>
+            <span class="card-value">{{ row.status }}</span>
+            &nbsp;·&nbsp;
+            <span class="{{ row.health_class }}">{{ row.health }}</span>
+          </span>
           <form method="post" action="/containers/{{ row.full_id }}/restart" onsubmit="return confirm('{% if is_en %}Restart container{% else %}Reiniciar contenedor{% endif %} {{ row.name }}?');">
             <button type="submit" class="action-btn">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
           </form>
-        </td>
-      </tr>
+        </div>
+      </div>
       {% endfor %}
-    </tbody>
-  </table>
+    </div>
+  </div>
+  {% endif %}
+
   <script>
     const nameFilterInput = document.getElementById("name-filter");
-    const rows = Array.from(document.querySelectorAll("tbody tr"));
 
     function applyNameFilter() {
       const term = nameFilterInput.value.trim().toLowerCase();
 
-      for (const row of rows) {
+      // Filtrar filas en tablas de grupos compose
+      for (const row of document.querySelectorAll(".compose-group tbody tr")) {
         const nameCell = row.cells[0];
         const name = nameCell ? nameCell.textContent.trim().toLowerCase() : "";
         row.style.display = name.includes(term) ? "" : "none";
+      }
+
+      // Filtrar tarjetas de no manejados
+      for (const card of document.querySelectorAll(".container-card")) {
+        const name = (card.dataset.name || "").toLowerCase();
+        card.style.display = name.includes(term) ? "" : "none";
       }
     }
 

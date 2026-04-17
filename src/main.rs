@@ -5,6 +5,7 @@
 use anyhow::Result;
 
 mod auth;
+mod config;
 mod docker_client;
 mod web;
 mod worker;
@@ -16,6 +17,12 @@ async fn main() -> Result<()> {
 
     let docker = docker_client::connect()?;
     let auth = auth::AuthStore::new("data/docker-care.db")?;
+    
+    // Inicializa la configuracion si no existe
+    let _ = auth.get_or_create_config()?;
+    let mode = config::get_mode(&auth)?;
+    let api_key = config::get_api_key(&auth)?;
+    println!("Docker Care mode: {} | API Key: {}", mode.as_str(), api_key);
 
     worker::start_health_worker(docker.clone());
 

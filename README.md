@@ -1,6 +1,6 @@
 # docker-care
 
-## Espanol
+## Español
 
 Proyecto para monitorear contenedores docker mediante una interfaz web, escrito es rust, útil y liviano
 

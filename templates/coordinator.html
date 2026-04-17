@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="{{ lang_code }}">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% if is_en %}Coordinator - Nodes - Docker Care{% else %}Coordinador - Nodos - Docker Care{% endif %}</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; padding: 20px; }
+        .container { max-width: 900px; margin: 0 auto; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); padding: 30px; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; }
+        h1 { color: #333; font-size: 24px; }
+        .nav { display: flex; gap: 15px; align-items: center; }
+        .nav a { text-decoration: none; color: #0066cc; padding: 8px 16px; border-radius: 4px; background: #e6f0ff; }
+        .nav a:hover { background: #d0e0ff; }
+        .nav form { display: inline; }
+        .nav button { background: #ff4444; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; }
+        .nav button:hover { background: #cc0000; }
+        .lang-switch { display: flex; gap: 10px; }
+        .lang-switch a { padding: 5px 10px; text-decoration: none; color: #0066cc; background: #e6f0ff; border-radius: 4px; font-size: 12px; }
+        .lang-switch a.active { background: #0066cc; color: white; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
+        th { background: #f5f5f5; padding: 12px; text-align: left; border-bottom: 2px solid #ddd; font-weight: 600; color: #333; }
+        td { padding: 12px; border-bottom: 1px solid #eee; }
+        tr:hover { background: #f9f9f9; }
+        .code { background: #f5f5f5; padding: 4px 8px; border-radius: 3px; font-family: monospace; font-size: 12px; }
+        .timestamp { color: #666; font-size: 12px; }
+        .status-ok { color: #0aa; font-weight: 600; }
+        .status-warn { color: #fa0; font-weight: 600; }
+        .remove-btn { background: #ff4444; color: white; border: none; padding: 6px 12px; border-radius: 3px; cursor: pointer; font-size: 12px; }
+        .remove-btn:hover { background: #cc0000; }
+        .empty { color: #999; font-style: italic; padding: 40px; text-align: center; }
+        .info { background: #e6f0ff; color: #0066cc; padding: 15px; border-radius: 4px; margin-bottom: 20px; border-left: 4px solid #0066cc; }
+        .back-link { margin-top: 20px; text-align: center; }
+        .back-link a { color: #0066cc; text-decoration: none; }
+        .back-link a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>{% if is_en %}Coordinator - Nodes{% else %}Coordinador - Nodos{% endif %}</h1>
+            <div class="lang-switch">
+                <a href="?lang=es" {% if !is_en %}class="active"{% endif %}>ES</a>
+                <a href="?lang=en" {% if is_en %}class="active"{% endif %}>EN</a>
+            </div>
+        </div>
+
+        <div class="nav">
+            <a href="/status">{% if is_en %}Status{% else %}Estado{% endif %}</a>
+            <a href="/config">{% if is_en %}Configuration{% else %}Configuración{% endif %}</a>
+        </div>
+
+        <div class="info">
+            {% if is_en %}
+            <strong>Registered Nodes:</strong> View all nodes connected to this coordinator.
+            {% else %}
+            <strong>Nodos Registrados:</strong> Ver todos los nodos conectados a este coordinador.
+            {% endif %}
+        </div>
+
+        {% if nodes.is_empty() %}
+        <div class="empty">
+            {% if is_en %}
+            No nodes registered yet. Use the API endpoint /api/register-node to register nodes.
+            {% else %}
+            No hay nodos registrados aún. Usa el endpoint de API /api/register-node para registrar nodos.
+            {% endif %}
+        </div>
+        {% else %}
+        <table>
+            <thead>
+                <tr>
+                    <th>{% if is_en %}IP Address{% else %}Dirección IP{% endif %}</th>
+                    <th>{% if is_en %}API Key{% else %}Clave API{% endif %}</th>
+                    <th>{% if is_en %}Last Seen{% else %}Última Vez Visto{% endif %}</th>
+                    <th>{% if is_en %}Registered{% else %}Registrado{% endif %}</th>
+                    <th>{% if is_en %}Action{% else %}Acción{% endif %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for node in nodes %}
+                <tr>
+                    <td>{{ node.ip }}</td>
+                    <td><span class="code">{{ node.api_key }}</span></td>
+                    <td>
+                        {% if let Some(last_seen) = node.last_seen %}
+                        <span class="timestamp">{{ last_seen }}</span>
+                        <span class="status-ok">✓</span>
+                        {% else %}
+                        <span class="timestamp">{% if is_en %}Never{% else %}Nunca{% endif %}</span>
+                        <span class="status-warn">✗</span>
+                        {% endif %}
+                    </td>
+                    <td><span class="timestamp">{{ node.created_at }}</span></td>
+                    <td>
+                        <form method="post" action="/api/nodes/{{ node.id }}/remove" style="display: inline;">
+                            <button type="submit" class="remove-btn" onclick="return confirm('{% if is_en %}Remove this node?{% else %}¿Eliminar este nodo?{% endif %}')">
+                                {% if is_en %}Remove{% else %}Eliminar{% endif %}
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        <div class="info">
+            {% if is_en %}
+            <strong>API Usage:</strong><br>
+            Register: <code style="background: white; font-family: monospace;">POST /api/register-node</code><br>
+            List: <code style="background: white; font-family: monospace;">GET /api/nodes</code>
+            {% else %}
+            <strong>Uso de API:</strong><br>
+            Registrar: <code style="background: white; font-family: monospace;">POST /api/register-node</code><br>
+            Listar: <code style="background: white; font-family: monospace;">GET /api/nodes</code>
+            {% endif %}
+        </div>
+
+        <div class="back-link">
+            <a href="/status">{% if is_en %}Back to Status{% else %}Volver a Estado{% endif %}</a>
+        </div>
+    </div>
+</body>
+</html>
