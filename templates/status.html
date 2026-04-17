@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="{{ lang_code }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="refresh" content="60" />
+  <title>Docker Care - Status</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      margin: 2rem;
+      background: #f7f8fb;
+      color: #1e2430;
+    }
+    .card {
+      max-width: 980px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 14px;
+      box-shadow: 0 8px 30px rgba(10, 20, 30, 0.08);
+      padding: 1.2rem 1.4rem;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.4rem;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      border: 1px solid #d0d5dd;
+      border-radius: 999px;
+      padding: 0.15rem 0.3rem;
+      background: #fcfcfd;
+    }
+    .lang-switch a {
+      text-decoration: none;
+      color: #344054;
+      font-size: 0.8rem;
+      font-weight: 700;
+      padding: 0.2rem 0.4rem;
+      border-radius: 999px;
+    }
+    .lang-switch a:hover { background: #eef2f7; }
+    .user-chip {
+      font-size: 0.82rem;
+      color: #475467;
+      border: 1px solid #d0d5dd;
+      background: #fcfcfd;
+      border-radius: 999px;
+      padding: 0.2rem 0.55rem;
+    }
+    h1 { margin: 0; font-size: 1.3rem; }
+    p { margin: 0.2rem 0 1rem; color: #5d6575; }
+    .reload-btn {
+      border: 1px solid #d0d5dd;
+      background: #f8fafc;
+      color: #1e2430;
+      border-radius: 8px;
+      padding: 0.45rem 0.8rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .reload-btn:hover {
+      background: #eef2f7;
+    }
+    .logout-btn {
+      border: 1px solid #f1bcc2;
+      background: #fff1f2;
+      color: #9f1239;
+      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .logout-btn:hover { background: #ffe4e6; }
+    .action-btn {
+      border: 1px solid #d0d5dd;
+      background: #fff;
+      color: #1e2430;
+      border-radius: 8px;
+      padding: 0.35rem 0.6rem;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .action-btn:hover {
+      background: #f2f4f7;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin: 0.4rem 0 1rem;
+    }
+    .name-filter {
+      width: min(360px, 100%);
+      border: 1px solid #d0d5dd;
+      background: #fff;
+      color: #1e2430;
+      border-radius: 8px;
+      padding: 0.45rem 0.7rem;
+      font-size: 0.92rem;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th, td {
+      text-align: left;
+      padding: 0.65rem;
+      border-bottom: 1px solid #eef0f4;
+      vertical-align: top;
+    }
+    code {
+      background: #f1f4f9;
+      border-radius: 6px;
+      padding: 0.1rem 0.4rem;
+    }
+    .ok { color: #107f4f; font-weight: 600; }
+    .bad { color: #b42318; font-weight: 600; }
+    .warn { color: #b54708; font-weight: 600; }
+    .na { color: #667085; font-weight: 600; }
+    .empty { color: #667085; font-style: italic; }
+  </style>
+</head>
+<body>
+<section class="card">
+  <div class="header">
+    <h1>{% if is_en %}Running containers{% else %}Contenedores en ejecucion{% endif %}</h1>
+    <div class="header-actions">
+      <div class="lang-switch" aria-label="language switch">
+        <a href="/status?lang=es">ES</a>
+        <a href="/status?lang=en">EN</a>
+      </div>
+      <span class="user-chip">{% if is_en %}User{% else %}Usuario{% endif %}: {{ current_username }}</span>
+      <form method="get" action="/status">
+        <button type="submit" class="reload-btn">{% if is_en %}Reload{% else %}Recargar{% endif %}</button>
+      </form>
+      <form method="post" action="/logout">
+        <button type="submit" class="logout-btn">{% if is_en %}Logout{% else %}Cerrar sesion{% endif %}</button>
+      </form>
+    </div>
+  </div>
+  <p>{% if is_en %}Generated{% else %}Generado{% endif %}: {{ generated_at }}</p>
+
+  {% if rows.is_empty() %}
+  <p class="empty">{% if is_en %}No running containers found.{% else %}No hay contenedores en ejecucion.{% endif %}</p>
+  {% else %}
+  <div class="toolbar">
+    <input
+      id="name-filter"
+      class="name-filter"
+      type="search"
+      placeholder="{% if is_en %}Filter by container name{% else %}Filtrar por nombre de contenedor{% endif %}"
+      aria-label="{% if is_en %}Filter by container name{% else %}Filtrar por nombre de contenedor{% endif %}"
+    />   
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>{% if is_en %}Name{% else %}Nombre{% endif %}</th>
+        <th>ID</th>
+        <th>DNS</th>
+        <th>{% if is_en %}Image{% else %}Imagen{% endif %}</th>
+        <th>{% if is_en %}Ports{% else %}Puertos{% endif %}</th>
+        <th>{% if is_en %}Status{% else %}Estado{% endif %}</th>
+        <th>{% if is_en %}Health{% else %}Salud{% endif %}</th>
+        <th>{% if is_en %}Action{% else %}Accion{% endif %}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.name }}</td>
+        <td><code>{{ row.id }}</code></td>
+        <td><code>{{ row.dns_name }}</code></td>
+        <td>{{ row.image }}</td>
+        <td>{{ row.ports }}</td>
+        <td>{{ row.status }}</td>
+        <td class="{{ row.health_class }}">{{ row.health }}</td>
+        <td>
+          <form method="post" action="/containers/{{ row.full_id }}/restart" onsubmit="return confirm('{% if is_en %}Restart container{% else %}Reiniciar contenedor{% endif %} {{ row.name }}?');">
+            <button type="submit" class="action-btn">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <script>
+    const nameFilterInput = document.getElementById("name-filter");
+    const rows = Array.from(document.querySelectorAll("tbody tr"));
+
+    function applyNameFilter() {
+      const term = nameFilterInput.value.trim().toLowerCase();
+
+      for (const row of rows) {
+        const nameCell = row.cells[0];
+        const name = nameCell ? nameCell.textContent.trim().toLowerCase() : "";
+        row.style.display = name.includes(term) ? "" : "none";
+      }
+    }
+
+    nameFilterInput.addEventListener("input", applyNameFilter);
+  </script>
+  {% endif %}
+</section>
+</body>
+</html>

@@ -1,0 +1,9 @@
+services:
+  docker-care:
+    build: .
+    image: docker-care:latest
+    ports:
+      - "9482:9482"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/app/data

@@ -1,0 +1,19 @@
+[package]
+name = "docker-care"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+askama = "0.12"
+axum = "0.7"
+axum-extra = { version = "0.9", features = ["cookie"] }
+bollard = "0.17"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+html-escape = "0.2"
+rand = "0.8"
+rusqlite = { version = "0.31", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }

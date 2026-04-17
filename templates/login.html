@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="{{ lang_code }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Docker Care - Login</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(140deg, #f4f7fc, #eef3fb 40%, #f8fbff);
+      color: #1e2430;
+    }
+    .card {
+      width: min(420px, calc(100% - 2rem));
+      background: #fff;
+      border-radius: 14px;
+      box-shadow: 0 12px 28px rgba(10, 20, 30, 0.08);
+      padding: 1.2rem 1.2rem 1.3rem;
+    }
+    .lang-switch {
+      display: inline-flex;
+      gap: 0.25rem;
+      border: 1px solid #d0d5dd;
+      border-radius: 999px;
+      padding: 0.15rem 0.3rem;
+      margin-bottom: 0.75rem;
+      background: #fcfcfd;
+    }
+    .lang-switch a {
+      text-decoration: none;
+      color: #344054;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 0.2rem 0.4rem;
+      border-radius: 999px;
+    }
+    .lang-switch a:hover { background: #eef2f7; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.25rem; }
+    p { margin: 0 0 1rem; color: #667085; }
+    .error {
+      margin-bottom: 0.8rem;
+      border: 1px solid #fecaca;
+      background: #fff1f2;
+      color: #9f1239;
+      border-radius: 8px;
+      padding: 0.55rem 0.65rem;
+      font-size: 0.9rem;
+    }
+    label {
+      display: block;
+      margin: 0.6rem 0 0.35rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    input {
+      width: 100%;
+      border: 1px solid #d0d5dd;
+      border-radius: 8px;
+      padding: 0.5rem 0.65rem;
+      box-sizing: border-box;
+      font-size: 0.95rem;
+    }
+    button {
+      margin-top: 0.95rem;
+      width: 100%;
+      border: 0;
+      border-radius: 8px;
+      padding: 0.62rem 0.7rem;
+      background: #1d4ed8;
+      color: #fff;
+      font-size: 0.95rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: #1e40af; }
+  </style>
+</head>
+<body>
+  <section class="card">
+    <div class="lang-switch" aria-label="language switch">
+      <a href="/login?lang=es">ES</a>
+      <a href="/login?lang=en">EN</a>
+    </div>
+    <h1>Docker Care - Login</h1>
+    <p>{% if is_en %}Login required to access the monitor.{% else %}Inicia sesion para acceder al monitor.{% endif %}</p>
+    {% if let Some(msg) = error %}
+    <div class="error">{{ msg }}</div>
+    {% endif %}
+    <form method="post" action="/login">
+      <label for="username">{% if is_en %}Username{% else %}Usuario{% endif %}</label>
+      <input id="username" name="username" type="text" autocomplete="username" required />
+
+      <label for="password">{% if is_en %}Password{% else %}Contrasena{% endif %}</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+
+      <button type="submit">{% if is_en %}Login{% else %}Iniciar sesion{% endif %}</button>
+    </form>
+  </section>
+</body>
+</html>
