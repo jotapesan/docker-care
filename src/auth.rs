@@ -9,8 +9,9 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 use rand::rngs::OsRng;
 use rusqlite::{params, Connection};
-use serde::Serialize;
 use uuid::Uuid;
+
+use crate::docker_client::Row;
 
 /// Almacen local de autenticacion basado en SQLite.
 #[derive(Clone)]
@@ -27,31 +28,50 @@ pub struct AuthenticatedUser {
     pub username: String,
 }
 
-/// Configuracion de la instancia: modo (coordinator/node) y clave API.
+/// Configuracion de la instancia.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Identificador unico de la configuracion.
-    pub id: i64,
     /// Modo: "coordinator" o "node".
     pub mode: String,
-    /// Clave API para autenticar esta instancia.
+    /// Clave API del coordinador: los nodos la usan para autenticar sus reportes.
     pub api_key: String,
-    /// Timestamp de creacion.
-    pub created_at: String,
+    /// Identificador unico y estable de esta instancia (usado al reportar como nodo).
+    pub node_uid: String,
+    /// URL base del coordinador al que reporta este nodo (modo nodo).
+    pub coordinator_url: Option<String>,
+    /// Clave API del coordinador al que reporta este nodo (modo nodo).
+    pub coordinator_api_key: Option<String>,
+    /// Ultimo reporte exitoso enviado al coordinador (RFC3339).
+    pub last_report_at: Option<String>,
+    /// Error del ultimo intento de reporte, si fallo.
+    pub last_report_error: Option<String>,
 }
 
-/// Informacion sobre un nodo registrado en el coordinador.
-#[derive(Debug, Clone, Serialize)]
-pub struct NodeInfo {
-    /// Identificador unico del nodo.
+impl Config {
+    /// Indica si este nodo tiene un coordinador configurado.
+    pub fn has_coordinator(&self) -> bool {
+        self.coordinator_url.is_some() && self.coordinator_api_key.is_some()
+    }
+}
+
+/// Nodo hijo que reporta su estado al coordinador.
+#[derive(Debug, Clone)]
+pub struct ChildNode {
+    /// Identificador local.
     pub id: i64,
-    /// Direccion IP del nodo.
-    pub ip: String,
-    /// Clave API del nodo.
-    pub api_key: String,
-    /// Timestamp del ultimo health check.
-    pub last_seen: Option<String>,
-    /// Timestamp de registro.
+    /// Identificador unico reportado por el nodo.
+    pub node_uid: String,
+    /// Hostname reportado por el nodo.
+    pub hostname: String,
+    /// Direccion IP desde la que se recibio el ultimo reporte.
+    pub address: String,
+    /// Version de docker-care del nodo.
+    pub version: String,
+    /// Contenedores del ultimo reporte.
+    pub containers: Vec<Row>,
+    /// Timestamp del ultimo reporte (RFC3339).
+    pub last_seen: String,
+    /// Timestamp del primer registro.
     pub created_at: String,
 }
 
@@ -149,7 +169,11 @@ impl AuthStore {
     /// Obtiene la configuracion de la instancia.
     pub fn get_config(&self) -> Result<Option<Config>> {
         let conn = self.open()?;
-        let mut stmt = conn.prepare("SELECT id, mode, api_key, created_at FROM config LIMIT 1")?;
+        let mut stmt = conn.prepare(
+            "SELECT mode, api_key, node_uid, coordinator_url, coordinator_api_key,
+                    last_report_at, last_report_error
+             FROM config ORDER BY id LIMIT 1",
+        )?;
         let mut rows = stmt.query([])?;
 
         let Some(row) = rows.next()? else {
@@ -157,130 +181,135 @@ impl AuthStore {
         };
 
         Ok(Some(Config {
-            id: row.get(0)?,
-            mode: row.get(1)?,
-            api_key: row.get(2)?,
-            created_at: row.get(3)?,
+            mode: row.get(0)?,
+            api_key: row.get(1)?,
+            node_uid: row.get(2)?,
+            coordinator_url: row.get(3)?,
+            coordinator_api_key: row.get(4)?,
+            last_report_at: row.get(5)?,
+            last_report_error: row.get(6)?,
         }))
     }
 
-    /// Establece la configuracion (modo y clave API).
-    pub fn set_config(&self, mode: &str, api_key: &str) -> Result<()> {
-        let conn = self.open()?;
-        
-        // Si existe, actualizar; si no, insertar
-        if self.get_config()?.is_some() {
-            conn.execute(
-                "UPDATE config SET mode = ?1, api_key = ?2",
-                params![mode, api_key],
-            )?;
-        } else {
-            conn.execute(
-                "INSERT INTO config (mode, api_key) VALUES (?1, ?2)",
-                params![mode, api_key],
-            )?;
-        }
-
-        Ok(())
-    }
-
-    /// Obtiene o crea la configuracion con valores por defecto.
+    /// Obtiene o crea la configuracion con valores por defecto (modo coordinador).
     pub fn get_or_create_config(&self) -> Result<Config> {
         if let Some(config) = self.get_config()? {
             return Ok(config);
         }
 
-        // Crear con modo "node" y API key generada por defecto
-        let api_key = Uuid::new_v4().to_string();
-        self.set_config("node", &api_key)?;
-        
+        let conn = self.open()?;
+        conn.execute(
+            "INSERT INTO config (mode, api_key, node_uid) VALUES ('coordinator', ?1, ?2)",
+            params![Uuid::new_v4().to_string(), Uuid::new_v4().to_string()],
+        )?;
+
         self.get_config()?.ok_or_else(|| anyhow!("failed to create config"))
     }
 
-    /// Agrega un nodo al coordinador.
-    pub fn add_node(&self, ip: &str, api_key: &str) -> Result<i64> {
-        let conn = self.open()?;
-
-        conn.execute(
-            "INSERT INTO nodes (ip, api_key) VALUES (?1, ?2)",
-            params![ip, api_key],
-        )?;
-
-        Ok(conn.last_insert_rowid())
+    /// Cambia el modo de operacion ("coordinator" o "node").
+    pub fn set_mode(&self, mode: &str) -> Result<()> {
+        self.get_or_create_config()?;
+        self.open()?.execute("UPDATE config SET mode = ?1", params![mode])?;
+        Ok(())
     }
 
-    /// Obtiene todos los nodos registrados.
-    pub fn get_nodes(&self) -> Result<Vec<NodeInfo>> {
+    /// Reemplaza la clave API del coordinador por una nueva generada aleatoriamente.
+    pub fn regenerate_api_key(&self) -> Result<String> {
+        self.get_or_create_config()?;
+        let api_key = Uuid::new_v4().to_string();
+        self.open()?.execute("UPDATE config SET api_key = ?1", params![api_key])?;
+        Ok(api_key)
+    }
+
+    /// Guarda el coordinador al que reporta este nodo.
+    pub fn set_coordinator(&self, url: &str, api_key: &str) -> Result<()> {
+        self.get_or_create_config()?;
+        self.open()?.execute(
+            "UPDATE config SET coordinator_url = ?1, coordinator_api_key = ?2",
+            params![url, api_key],
+        )?;
+        Ok(())
+    }
+
+    /// Elimina el coordinador configurado y el estado de reportes.
+    pub fn clear_coordinator(&self) -> Result<()> {
+        self.open()?.execute(
+            "UPDATE config SET coordinator_url = NULL, coordinator_api_key = NULL,
+                               last_report_at = NULL, last_report_error = NULL",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Registra el resultado del ultimo intento de reporte al coordinador.
+    pub fn record_report_result(&self, at: &str, error: Option<&str>) -> Result<()> {
         let conn = self.open()?;
-        let mut stmt = conn.prepare("SELECT id, ip, api_key, last_seen, created_at FROM nodes ORDER BY created_at DESC")?;
+        match error {
+            None => conn.execute(
+                "UPDATE config SET last_report_at = ?1, last_report_error = NULL",
+                params![at],
+            )?,
+            Some(err) => conn.execute("UPDATE config SET last_report_error = ?1", params![err])?,
+        };
+        Ok(())
+    }
+
+    /// Inserta o actualiza el estado reportado por un nodo hijo.
+    pub fn upsert_child_node(
+        &self,
+        node_uid: &str,
+        hostname: &str,
+        address: &str,
+        version: &str,
+        containers: &[Row],
+        seen_at: &str,
+    ) -> Result<()> {
+        let containers_json = serde_json::to_string(containers)?;
+        self.open()?.execute(
+            "INSERT INTO child_nodes (node_uid, hostname, address, version, containers_json, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(node_uid) DO UPDATE SET
+                hostname = excluded.hostname,
+                address = excluded.address,
+                version = excluded.version,
+                containers_json = excluded.containers_json,
+                last_seen = excluded.last_seen",
+            params![node_uid, hostname, address, version, containers_json, seen_at],
+        )?;
+        Ok(())
+    }
+
+    /// Obtiene los nodos hijos registrados, ordenados por hostname.
+    pub fn get_child_nodes(&self) -> Result<Vec<ChildNode>> {
+        let conn = self.open()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, node_uid, hostname, address, version, containers_json, last_seen, created_at
+             FROM child_nodes ORDER BY lower(hostname)",
+        )?;
         let mut rows = stmt.query([])?;
 
         let mut nodes = Vec::new();
         while let Some(row) = rows.next()? {
-            nodes.push(NodeInfo {
+            let containers_json: String = row.get(5)?;
+            nodes.push(ChildNode {
                 id: row.get(0)?,
-                ip: row.get(1)?,
-                api_key: row.get(2)?,
-                last_seen: row.get(3)?,
-                created_at: row.get(4)?,
+                node_uid: row.get(1)?,
+                hostname: row.get(2)?,
+                address: row.get(3)?,
+                version: row.get(4)?,
+                containers: serde_json::from_str(&containers_json).unwrap_or_default(),
+                last_seen: row.get(6)?,
+                created_at: row.get(7)?,
             });
         }
 
         Ok(nodes)
     }
 
-    /// Obtiene un nodo por su ID.
-    pub fn get_node(&self, node_id: i64) -> Result<Option<NodeInfo>> {
-        let conn = self.open()?;
-        let mut stmt = conn.prepare("SELECT id, ip, api_key, last_seen, created_at FROM nodes WHERE id = ?1")?;
-        let mut rows = stmt.query(params![node_id])?;
-
-        let Some(row) = rows.next()? else {
-            return Ok(None);
-        };
-
-        Ok(Some(NodeInfo {
-            id: row.get(0)?,
-            ip: row.get(1)?,
-            api_key: row.get(2)?,
-            last_seen: row.get(3)?,
-            created_at: row.get(4)?,
-        }))
-    }
-
-    /// Obtiene un nodo por su API key.
-    pub fn get_node_by_api_key(&self, api_key: &str) -> Result<Option<NodeInfo>> {
-        let conn = self.open()?;
-        let mut stmt = conn.prepare("SELECT id, ip, api_key, last_seen, created_at FROM nodes WHERE api_key = ?1")?;
-        let mut rows = stmt.query(params![api_key])?;
-
-        let Some(row) = rows.next()? else {
-            return Ok(None);
-        };
-
-        Ok(Some(NodeInfo {
-            id: row.get(0)?,
-            ip: row.get(1)?,
-            api_key: row.get(2)?,
-            last_seen: row.get(3)?,
-            created_at: row.get(4)?,
-        }))
-    }
-
-    /// Elimina un nodo del coordinador.
-    pub fn remove_node(&self, node_id: i64) -> Result<()> {
-        let conn = self.open()?;
-        conn.execute("DELETE FROM nodes WHERE id = ?1", params![node_id])?;
-        Ok(())
-    }
-
-    /// Actualiza el timestamp last_seen de un nodo.
-    pub fn update_node_last_seen(&self, node_id: i64) -> Result<()> {
-        let conn = self.open()?;
-        conn.execute(
-            "UPDATE nodes SET last_seen = datetime('now') WHERE id = ?1",
-            params![node_id],
-        )?;
+    /// Elimina un nodo hijo del coordinador.
+    pub fn remove_child_node(&self, node_id: i64) -> Result<()> {
+        self.open()?
+            .execute("DELETE FROM child_nodes WHERE id = ?1", params![node_id])?;
         Ok(())
     }
 
@@ -319,20 +348,48 @@ impl AuthStore {
 
             CREATE TABLE IF NOT EXISTS config (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                mode TEXT NOT NULL DEFAULT 'node',
+                mode TEXT NOT NULL DEFAULT 'coordinator',
                 api_key TEXT NOT NULL UNIQUE,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
-            CREATE TABLE IF NOT EXISTS nodes (
+            CREATE TABLE IF NOT EXISTS child_nodes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ip TEXT NOT NULL,
-                api_key TEXT NOT NULL UNIQUE,
-                last_seen TEXT,
+                node_uid TEXT NOT NULL UNIQUE,
+                hostname TEXT NOT NULL,
+                address TEXT NOT NULL,
+                version TEXT NOT NULL DEFAULT '',
+                containers_json TEXT NOT NULL DEFAULT '[]',
+                last_seen TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
             ",
         )?;
+
+        // Migraciones incrementales de la tabla config (bases creadas por versiones previas).
+        let legacy_config = add_column_if_missing(&conn, "config", "coordinator_url", "TEXT")?;
+        add_column_if_missing(&conn, "config", "node_uid", "TEXT")?;
+        add_column_if_missing(&conn, "config", "coordinator_api_key", "TEXT")?;
+        add_column_if_missing(&conn, "config", "last_report_at", "TEXT")?;
+        add_column_if_missing(&conn, "config", "last_report_error", "TEXT")?;
+
+        // Versiones previas creaban la configuracion en modo "node" por defecto, sin
+        // posibilidad real de reportar. Al migrar, esas instancias pasan al nuevo
+        // modo predeterminado (coordinador). Solo ocurre una vez.
+        if legacy_config {
+            conn.execute("UPDATE config SET mode = 'coordinator'", [])?;
+        }
+
+        let missing_uid: Vec<i64> = conn
+            .prepare("SELECT id FROM config WHERE node_uid IS NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for id in missing_uid {
+            conn.execute(
+                "UPDATE config SET node_uid = ?1 WHERE id = ?2",
+                params![Uuid::new_v4().to_string(), id],
+            )?;
+        }
 
         Ok(())
     }
@@ -340,6 +397,17 @@ impl AuthStore {
     fn open(&self) -> Result<Connection> {
         Ok(Connection::open(&self.db_path)?)
     }
+}
+
+/// Agrega una columna si no existe. Devuelve `true` si la agrego.
+fn add_column_if_missing(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<bool> {
+    let exists = conn
+        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .exists(params![column])?;
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+    }
+    Ok(!exists)
 }
 
 fn hash_password(password: &str) -> Result<String> {

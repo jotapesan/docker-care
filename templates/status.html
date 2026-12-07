@@ -1,363 +1,248 @@
-<!doctype html>
-<html lang="{{ lang_code }}">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="refresh" content="60" />
-  <title>Docker Care - Status</title>
-  <style>
-    :root { color-scheme: light; }
-    body {
-      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-      margin: 2rem;
-      background: #f7f8fb;
-      color: #1e2430;
-    }
-    .card {
-      max-width: 980px;
-      margin: 0 auto;
-      background: #fff;
-      border-radius: 14px;
-      box-shadow: 0 8px 30px rgba(10, 20, 30, 0.08);
-      padding: 1.2rem 1.4rem;
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      margin-bottom: 0.4rem;
-    }
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-    .lang-switch {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      border: 1px solid #d0d5dd;
-      border-radius: 999px;
-      padding: 0.15rem 0.3rem;
-      background: #fcfcfd;
-    }
-    .lang-switch a {
-      text-decoration: none;
-      color: #344054;
-      font-size: 0.8rem;
-      font-weight: 700;
-      padding: 0.2rem 0.4rem;
-      border-radius: 999px;
-    }
-    .lang-switch a:hover { background: #eef2f7; }
-    .user-chip {
-      font-size: 0.82rem;
-      color: #475467;
-      border: 1px solid #d0d5dd;
-      background: #fcfcfd;
-      border-radius: 999px;
-      padding: 0.2rem 0.55rem;
-    }
-    h1 { margin: 0; font-size: 1.3rem; }
-    p { margin: 0.2rem 0 1rem; color: #5d6575; }
-    .reload-btn {
-      border: 1px solid #d0d5dd;
-      background: #f8fafc;
-      color: #1e2430;
-      border-radius: 8px;
-      padding: 0.45rem 0.8rem;
-      font-size: 0.9rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .reload-btn:hover {
-      background: #eef2f7;
-    }
-    .logout-btn {
-      border: 1px solid #f1bcc2;
-      background: #fff1f2;
-      color: #9f1239;
-      border-radius: 8px;
-      padding: 0.45rem 0.75rem;
-      font-size: 0.85rem;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    .logout-btn:hover { background: #ffe4e6; }
-    .action-btn {
-      border: 1px solid #d0d5dd;
-      background: #fff;
-      color: #1e2430;
-      border-radius: 8px;
-      padding: 0.35rem 0.6rem;
-      font-size: 0.84rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .action-btn:hover {
-      background: #f2f4f7;
-    }
-    .toolbar {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      margin: 0.4rem 0 1rem;
-    }
-    .name-filter {
-      width: min(360px, 100%);
-      border: 1px solid #d0d5dd;
-      background: #fff;
-      color: #1e2430;
-      border-radius: 8px;
-      padding: 0.45rem 0.7rem;
-      font-size: 0.92rem;
-    }
-    table { width: 100%; border-collapse: collapse; }
-    th, td {
-      text-align: left;
-      padding: 0.65rem;
-      border-bottom: 1px solid #eef0f4;
-      vertical-align: top;
-    }
-    code {
-      background: #f1f4f9;
-      border-radius: 6px;
-      padding: 0.1rem 0.4rem;
-    }
-    .ok { color: #107f4f; font-weight: 600; }
-    .bad { color: #b42318; font-weight: 600; }
-    .warn { color: #b54708; font-weight: 600; }
-    .na { color: #667085; font-weight: 600; }
-    .empty { color: #667085; font-style: italic; }
+{% extends "base.html" %}
 
-    /* --- Compose groups --- */
-    .compose-group {
-      margin-bottom: 1.2rem;
-      border: 1px solid #e4e7ec;
-      border-radius: 10px;
-      overflow: hidden;
-    }
-    .compose-group summary {
-      cursor: pointer;
-      list-style: none;
-      padding: 0.7rem 1rem;
-      background: #f2f4f7;
-      font-weight: 700;
-      font-size: 0.95rem;
-      color: #1e2430;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      user-select: none;
-    }
-    .compose-group summary::-webkit-details-marker { display: none; }
-    .compose-group summary::before {
-      content: '▶';
-      font-size: 0.7rem;
-      transition: transform 0.15s;
-      display: inline-block;
-    }
-    .compose-group[open] > summary::before { transform: rotate(90deg); }
-    .compose-group .group-table-wrap { overflow-x: auto; }
+{% block head %}<meta http-equiv="refresh" content="60" />{% endblock %}
+{% block title %}{% if is_en %}Containers{% else %}Contenedores{% endif %}{% endblock %}
 
-    /* --- Unmanaged cards --- */
-    .unmanaged-section { margin-top: 1.4rem; }
-    .unmanaged-title {
-      font-size: 0.82rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: #667085;
-      margin-bottom: 0.7rem;
-    }
-    .cards-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 0.75rem;
-    }
-    @media (max-width: 640px) {
-      .cards-grid { grid-template-columns: 1fr; }
-    }
-    .container-card {
-      border: 1px solid #e4e7ec;
-      border-radius: 10px;
-      padding: 0.85rem 1rem;
-      background: #fff;
-      display: flex;
-      flex-direction: column;
-      gap: 0.3rem;
-    }
-    .container-card .card-name {
-      font-weight: 700;
-      font-size: 0.95rem;
-      color: #1e2430;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .container-card .card-row {
-      display: flex;
-      align-items: baseline;
-      gap: 0.4rem;
-      font-size: 0.82rem;
-    }
-    .container-card .card-label {
-      color: #667085;
-      flex-shrink: 0;
-    }
-    .container-card .card-value {
-      color: #344054;
-      word-break: break-all;
-    }
-    .container-card .card-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-top: 0.4rem;
-      gap: 0.5rem;
-    }
-  </style>
-</head>
-<body>
-<section class="card">
-  <div class="header">
-    <h1>{% if is_en %}Running containers{% else %}Contenedores en ejecucion{% endif %}</h1>
-    <div class="header-actions">
-      <div class="lang-switch" aria-label="language switch">
-        <a href="/status?lang=es">ES</a>
-        <a href="/status?lang=en">EN</a>
-      </div>
-      <span class="user-chip">{% if is_en %}User{% else %}Usuario{% endif %}: {{ current_username }}</span>
-      <form method="get" action="/status" style="display: inline;">
-        <button type="submit" class="reload-btn">{% if is_en %}Reload{% else %}Recargar{% endif %}</button>
-      </form>
-      <a href="/config" class="action-btn" style="text-decoration: none; display: inline-block;">{% if is_en %}Config{% else %}Configuración{% endif %}</a>
-      <form method="post" action="/logout" style="display: inline;">
-        <button type="submit" class="logout-btn">{% if is_en %}Logout{% else %}Cerrar sesion{% endif %}</button>
-      </form>
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{% if is_en %}Running containers{% else %}Contenedores en ejecución{% endif %}</h1>
+    <p class="page-subtitle">
+      {% if is_coordinator %}
+      <span class="tag">{% if is_en %}Coordinator{% else %}Coordinador{% endif %}</span>
+      {% else %}
+      <span class="tag tag-muted">{% if is_en %}Node{% else %}Nodo{% endif %}</span>
+      {% endif %}
+      <span>{% if is_en %}Updated{% else %}Actualizado{% endif %} {{ generated_at }}</span>
+      <span class="dot-sep hide-sm"></span>
+      <span class="hide-sm">{% if is_en %}Auto-refresh every 60s{% else %}Auto-refresco cada 60s{% endif %}</span>
+    </p>
+  </div>
+  <div class="page-actions">
+    <a href="/status" class="btn btn-secondary">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+      {% if is_en %}Refresh{% else %}Recargar{% endif %}
+    </a>
+  </div>
+</div>
+
+{% if !is_coordinator %}
+  {% if let Some(link) = coordinator %}
+    {% if let Some(err) = link.last_error %}
+    <div class="alert alert-error">
+      <strong>{% if is_en %}Reporting to the coordinator is failing{% else %}Falla el reporte al coordinador{% endif %}</strong>
+      <span class="mono">{{ link.url }}</span>
+      <span>{{ err }}</span>
+    </div>
+    {% else %}
+    <div class="alert alert-info">
+      <span>{% if is_en %}Reporting to coordinator{% else %}Reportando al coordinador{% endif %} <strong class="mono">{{ link.url }}</strong>
+      {% if let Some(ago) = link.last_report_ago %} · {% if is_en %}last report{% else %}último envío{% endif %} {{ ago }}{% endif %}</span>
+    </div>
+    {% endif %}
+  {% else %}
+  <div class="alert alert-warn">
+    <strong>{% if is_en %}This node is not registered with a coordinator{% else %}Este nodo no está registrado en un coordinador{% endif %}</strong>
+    <span>{% if is_en %}Its containers are monitored locally only.{% else %}Sus contenedores solo se monitorean localmente.{% endif %} <a href="/config">{% if is_en %}Register now{% else %}Registrar ahora{% endif %} →</a></span>
+  </div>
+  {% endif %}
+{% endif %}
+
+<section class="kpis">
+  {% if is_coordinator && nodes_total > 0 %}
+  <div class="kpi kpi-total">
+    <div class="kpi-label">{% if is_en %}Nodes online{% else %}Nodos en línea{% endif %}</div>
+    <div class="kpi-value">{{ nodes_online + 1 }}<span class="kpi-of">/{{ nodes_total + 1 }}</span></div>
+  </div>
+  {% endif %}
+  <div class="kpi kpi-total">
+    <div class="kpi-label">{% if is_en %}Total running{% else %}Total en ejecución{% endif %}</div>
+    <div class="kpi-value">{{ total }}</div>
+  </div>
+  <div class="kpi kpi-ok">
+    <div class="kpi-label"><span class="dot ok"></span>{% if is_en %}Healthy{% else %}Saludables{% endif %}</div>
+    <div class="kpi-value">{{ healthy }}</div>
+  </div>
+  <div class="kpi kpi-bad {% if unhealthy > 0 %}has-items{% endif %}">
+    <div class="kpi-label"><span class="dot bad"></span>{% if is_en %}Unhealthy{% else %}No saludables{% endif %}</div>
+    <div class="kpi-value">{{ unhealthy }}</div>
+  </div>
+  <div class="kpi kpi-warn">
+    <div class="kpi-label"><span class="dot warn"></span>{% if is_en %}Starting{% else %}Iniciando{% endif %}</div>
+    <div class="kpi-value">{{ starting }}</div>
+  </div>
+  <div class="kpi kpi-na">
+    <div class="kpi-label"><span class="dot"></span>{% if is_en %}No healthcheck{% else %}Sin healthcheck{% endif %}</div>
+    <div class="kpi-value">{{ unmonitored }}</div>
+  </div>
+</section>
+
+<div class="toolbar">
+  <div class="search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+    <input id="name-filter" type="search"
+      placeholder="{% if is_en %}Filter by name, image or project…{% else %}Filtrar por nombre, imagen o proyecto…{% endif %}"
+      aria-label="{% if is_en %}Filter containers{% else %}Filtrar contenedores{% endif %}" />
+  </div>
+  <div class="segmented" role="group" aria-label="{% if is_en %}Health filter{% else %}Filtro de salud{% endif %}">
+    <button type="button" class="active" data-health="all">{% if is_en %}All{% else %}Todos{% endif %}</button>
+    <button type="button" data-health="bad">{% if is_en %}Unhealthy{% else %}No saludables{% endif %}</button>
+    <button type="button" data-health="warn">{% if is_en %}Starting{% else %}Iniciando{% endif %}</button>
+    <button type="button" data-health="ok">{% if is_en %}Healthy{% else %}Saludables{% endif %}</button>
+  </div>
+</div>
+
+{% for host in hosts %}
+<section class="host {% if !host.online %}host-offline{% endif %}">
+  <div class="host-header">
+    <div class="host-title">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></svg>
+      <h2>{{ host.name }}</h2>
+      {% if host.is_local %}
+      <span class="tag">{% if is_en %}This host{% else %}Este host{% endif %}</span>
+      {% else if host.online %}
+      <span class="pill ok">{% if is_en %}Online{% else %}En línea{% endif %}</span>
+      {% else %}
+      <span class="pill bad">{% if is_en %}Offline{% else %}Sin conexión{% endif %}</span>
+      {% endif %}
+    </div>
+    <div class="host-meta">
+      {% if !host.is_local %}
+      <span class="mono">{{ host.address }}</span>
+      <span class="dot-sep"></span>
+      <span>{% if is_en %}Last report{% else %}Último reporte{% endif %} {{ host.last_seen_ago }}</span>
+      <span class="dot-sep"></span>
+      {% endif %}
+      <span>{{ host.total }} {% if is_en %}containers{% else %}contenedores{% endif %}</span>
+      {% if host.unhealthy > 0 %}<span class="pill bad">{{ host.unhealthy }} {% if is_en %}unhealthy{% else %}no saludables{% endif %}</span>{% endif %}
     </div>
   </div>
-  <p>{% if is_en %}Generated{% else %}Generado{% endif %}: {{ generated_at }}</p>
 
-  {% if host_groups.is_empty() && unmanaged.is_empty() %}
-  <p class="empty">{% if is_en %}No running containers found.{% else %}No hay contenedores en ejecucion.{% endif %}</p>
-  {% else %}
-  <div class="toolbar">
-    <input
-      id="name-filter"
-      class="name-filter"
-      type="search"
-      placeholder="{% if is_en %}Filter by container name{% else %}Filtrar por nombre de contenedor{% endif %}"
-      aria-label="{% if is_en %}Filter by container name{% else %}Filtrar por nombre de contenedor{% endif %}"
-    />
-  </div>
+  {% if !host.online %}
+  <div class="alert alert-warn">{% if is_en %}This node has not reported recently. Showing its last known state.{% else %}Este nodo no ha reportado recientemente. Se muestra su último estado conocido.{% endif %}</div>
+  {% endif %}
 
-  {% for group in host_groups %}
-  <details class="compose-group" open>
-    <summary>{{ group.hostname }} <span style="font-weight:400;color:#667085;">({{ group.rows.len() }})</span></summary>
-    <div class="group-table-wrap">
-      <table>
+  {% for group in host.groups %}
+  <details class="panel" open>
+    <summary class="panel-header">
+      <div class="panel-title">
+        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+        {% if group.monitored %}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        <div>
+          {% if is_en %}With health monitoring{% else %}Con monitoreo de salud{% endif %}
+          <p class="panel-desc">{% if is_en %}Healthcheck defined · auto-restarted when unhealthy{% else %}Healthcheck definido · se reinician automáticamente si están unhealthy{% endif %}</p>
+        </div>
+        {% else %}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+        <div>
+          {% if is_en %}Healthcheck not available{% else %}Healthcheck no disponible{% endif %}
+          <p class="panel-desc">{% if is_en %}No HEALTHCHECK defined · not covered by automatic recovery{% else %}Sin HEALTHCHECK definido · no cubiertos por la recuperación automática{% endif %}</p>
+        </div>
+        {% endif %}
+      </div>
+      <span class="count-badge" data-count>{{ group.rows.len() }}</span>
+    </summary>
+    {% if group.rows.is_empty() %}
+    <div class="empty-state">
+      <h3>{% if host.total == 0 %}{% if is_en %}No running containers{% else %}No hay contenedores en ejecución{% endif %}{% else %}{% if is_en %}No containers with healthcheck{% else %}Ningún contenedor tiene healthcheck{% endif %}{% endif %}</h3>
+      {% if host.total > 0 %}<p>{% if is_en %}Add a HEALTHCHECK to your images to enable automatic recovery.{% else %}Agrega un HEALTHCHECK a tus imágenes para habilitar la recuperación automática.{% endif %}</p>{% endif %}
+    </div>
+    {% else %}
+    <div class="table-wrap">
+      <table class="data">
         <thead>
           <tr>
-            <th>{% if is_en %}Name{% else %}Nombre{% endif %}</th>
-            <th>ID</th>
-            <th>DNS</th>
+            <th>{% if is_en %}Container{% else %}Contenedor{% endif %}</th>
+            <th>{% if is_en %}Health{% else %}Salud{% endif %}</th>
             <th>{% if is_en %}Image{% else %}Imagen{% endif %}</th>
             <th>{% if is_en %}Ports{% else %}Puertos{% endif %}</th>
             <th>{% if is_en %}Status{% else %}Estado{% endif %}</th>
-            <th>{% if is_en %}Health{% else %}Salud{% endif %}</th>
-            <th>{% if is_en %}Action{% else %}Accion{% endif %}</th>
+            {% if host.is_local %}<th class="actions"></th>{% endif %}
           </tr>
         </thead>
         <tbody>
           {% for row in group.rows %}
-          <tr>
-            <td>{{ row.name }}</td>
-            <td><code>{{ row.id }}</code></td>
-            <td><code>{{ row.dns_name }}</code></td>
-            <td>{{ row.image }}</td>
-            <td>{{ row.ports }}</td>
-            <td>{{ row.status }}</td>
-            <td class="{{ row.health_class }}">{{ row.health }}</td>
-            <td>
-              <form method="post" action="/containers/{{ row.full_id }}/restart" onsubmit="return confirm('{% if is_en %}Restart container{% else %}Reiniciar contenedor{% endif %} {{ row.name }}?');">
-                <button type="submit" class="action-btn">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
+          <tr class="{% if row.health_class == "bad" %}row-bad{% endif %}" data-health="{{ row.health_class }}"
+              data-search="{{ row.name }} {{ row.image }} {% if let Some(p) = row.compose_project %}{{ p }}{% endif %}">
+            <td class="cell-primary">
+              <span class="cell-name">{{ row.name }}</span>
+              <span class="cell-sub"><span class="id-chip">{{ row.id }}</span>
+                {% if let Some(p) = row.compose_project %}<span class="tag">{{ p }}</span>{% endif %}
+                {% if row.dns_name != row.name && row.dns_name != row.id %}<span class="mono" title="DNS">{{ row.dns_name }}</span>{% endif %}</span>
+            </td>
+            <td class="cell-health">
+              <span class="pill {{ row.health_class }}">
+                {% if row.health_class == "ok" %}{% if is_en %}Healthy{% else %}Saludable{% endif %}
+                {% else if row.health_class == "bad" %}{% if is_en %}Unhealthy{% else %}No saludable{% endif %}
+                {% else if row.health_class == "warn" %}{% if is_en %}Starting{% else %}Iniciando{% endif %}
+                {% else %}{% if is_en %}N/A{% else %}No disponible{% endif %}{% endif %}
+              </span>
+            </td>
+            <td class="cell-image" data-label="{% if is_en %}Image{% else %}Imagen{% endif %}" title="{{ row.image }}">{{ row.image }}</td>
+            <td class="cell-ports" data-label="{% if is_en %}Ports{% else %}Puertos{% endif %}">{% if row.ports == "N/A" %}<span class="cell-muted">—</span>{% else %}<span class="ports">{% for port in row.ports.split(", ") %}<span class="port">{{ port }}</span>{% endfor %}</span>{% endif %}</td>
+            <td class="cell-muted" data-label="{% if is_en %}Status{% else %}Estado{% endif %}">{{ row.status }}</td>
+            {% if host.is_local %}
+            <td class="actions">
+              <form method="post" action="/containers/{{ row.full_id }}/restart" class="inline"
+                    onsubmit="return confirm('{% if is_en %}Restart container{% else %}¿Reiniciar contenedor{% endif %} {{ row.name }}?');">
+                <button type="submit" class="btn btn-sm btn-secondary">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
               </form>
             </td>
+            {% endif %}
           </tr>
           {% endfor %}
+          <tr class="no-match" hidden><td colspan="6">{% if is_en %}No containers match the filter.{% else %}Ningún contenedor coincide con el filtro.{% endif %}</td></tr>
         </tbody>
       </table>
     </div>
+    {% endif %}
   </details>
   {% endfor %}
+</section>
+{% endfor %}
 
-  {% if !unmanaged.is_empty() %}
-  <div class="unmanaged-section">
-    <div class="unmanaged-title">{% if is_en %}Unmanaged containers{% else %}Contenedores no manejados{% endif %} ({{ unmanaged.len() }})</div>
-    <div class="cards-grid" id="unmanaged-cards">
-      {% for row in unmanaged %}
-      <div class="container-card" data-name="{{ row.name }}">
-        <div class="card-name" title="{{ row.name }}">{{ row.name }}</div>
-        <div class="card-row">
-          <span class="card-label">ID</span>
-          <code class="card-value">{{ row.id }}</code>
-        </div>
-        <div class="card-row">
-          <span class="card-label">{% if is_en %}Image{% else %}Imagen{% endif %}</span>
-          <span class="card-value">{{ row.image }}</span>
-        </div>
-        <div class="card-row">
-          <span class="card-label">DNS</span>
-          <code class="card-value">{{ row.dns_name }}</code>
-        </div>
-        {% if row.ports != "N/A" %}
-        <div class="card-row">
-          <span class="card-label">{% if is_en %}Ports{% else %}Puertos{% endif %}</span>
-          <span class="card-value">{{ row.ports }}</span>
-        </div>
-        {% endif %}
-        <div class="card-footer">
-          <span class="card-row" style="gap:0.3rem;">
-            <span class="card-label">{% if is_en %}Status{% else %}Estado{% endif %}</span>
-            <span class="card-value">{{ row.status }}</span>
-            &nbsp;·&nbsp;
-            <span class="{{ row.health_class }}">{{ row.health }}</span>
-          </span>
-          <form method="post" action="/containers/{{ row.full_id }}/restart" onsubmit="return confirm('{% if is_en %}Restart container{% else %}Reiniciar contenedor{% endif %} {{ row.name }}?');">
-            <button type="submit" class="action-btn">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
-          </form>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
+{% if is_coordinator && nodes_total == 0 %}
+<div class="hint">
+  {% if is_en %}Want to monitor more hosts? Install docker-care on them in <strong>Node</strong> mode and register them with this coordinator's API key.{% else %}¿Quieres monitorear más hosts? Instala docker-care en ellos en modo <strong>Nodo</strong> y regístralos con la clave API de este coordinador.{% endif %}
+  <a href="/nodes">{% if is_en %}How to add nodes{% else %}Cómo agregar nodos{% endif %} →</a>
+</div>
+{% endif %}
 
-  <script>
-    const nameFilterInput = document.getElementById("name-filter");
+<script>
+  (function () {
+    const input = document.getElementById("name-filter");
+    const buttons = document.querySelectorAll(".segmented button");
+    let health = "all";
 
-    function applyNameFilter() {
-      const term = nameFilterInput.value.trim().toLowerCase();
-
-      // Filtrar filas en tablas de grupos compose
-      for (const row of document.querySelectorAll(".compose-group tbody tr")) {
-        const nameCell = row.cells[0];
-        const name = nameCell ? nameCell.textContent.trim().toLowerCase() : "";
-        row.style.display = name.includes(term) ? "" : "none";
-      }
-
-      // Filtrar tarjetas de no manejados
-      for (const card of document.querySelectorAll(".container-card")) {
-        const name = (card.dataset.name || "").toLowerCase();
-        card.style.display = name.includes(term) ? "" : "none";
+    function apply() {
+      const term = input.value.trim().toLowerCase();
+      for (const panel of document.querySelectorAll("details.panel")) {
+        const rows = panel.querySelectorAll("tbody tr[data-search]");
+        if (!rows.length) continue;
+        let visible = 0;
+        for (const row of rows) {
+          const show = row.dataset.search.toLowerCase().includes(term)
+            && (health === "all" || row.dataset.health === health);
+          row.hidden = !show;
+          if (show) visible++;
+        }
+        const noMatch = panel.querySelector(".no-match");
+        if (noMatch) noMatch.hidden = visible > 0;
+        const badge = panel.querySelector("[data-count]");
+        if (badge) badge.textContent = (term || health !== "all") ? visible + " / " + rows.length : rows.length;
       }
     }
 
-    nameFilterInput.addEventListener("input", applyNameFilter);
-  </script>
-  {% endif %}
-</section>
-</body>
-</html>
+    input.addEventListener("input", apply);
+    for (const btn of buttons) {
+      btn.addEventListener("click", function () {
+        for (const b of buttons) b.classList.remove("active");
+        btn.classList.add("active");
+        health = btn.dataset.health;
+        apply();
+      });
+    }
+  })();
+</script>
+{% endblock %}

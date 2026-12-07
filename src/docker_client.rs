@@ -9,9 +9,13 @@ use anyhow::Result;
 use bollard::container::{InspectContainerOptions, ListContainersOptions, RestartContainerOptions};
 use bollard::models::{ContainerInspectResponse, ContainerSummary, Port};
 use bollard::Docker;
+use serde::{Deserialize, Serialize};
 
 /// Fila del reporte de estado mostrado en la pagina `/status`.
-#[derive(Debug, Clone)]
+///
+/// Tambien es el formato con el que un nodo reporta sus contenedores al coordinador.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Row {
     /// Nombre normalizado del contenedor.
     pub name: String,
@@ -33,6 +37,26 @@ pub struct Row {
     pub ports: String,
     /// Proyecto docker-compose al que pertenece el contenedor, si existe.
     pub compose_project: Option<String>,
+    /// Indica si el contenedor define un healthcheck.
+    pub has_healthcheck: bool,
+}
+
+impl Default for Row {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            full_id: String::new(),
+            id: String::new(),
+            image: String::new(),
+            status: String::new(),
+            health: String::new(),
+            health_class: "na".to_string(),
+            dns_name: String::new(),
+            ports: "N/A".to_string(),
+            compose_project: None,
+            has_healthcheck: false,
+        }
+    }
 }
 
 /// Crea una conexion al daemon Docker usando configuracion local por defecto.
@@ -56,6 +80,22 @@ pub async fn fetch_rows(docker: &Docker) -> Result<Vec<Row>> {
 
     rows.sort_by(|a, b| compare_names(&a.name, &b.name));
     Ok(rows)
+}
+
+/// Obtiene el hostname del host Docker (no el del contenedor de docker-care).
+pub async fn host_name(docker: &Docker) -> String {
+    if let Ok(info) = docker.info().await {
+        if let Some(name) = info.name.filter(|n| !n.trim().is_empty()) {
+            return name;
+        }
+    }
+
+    std::fs::read_to_string("/etc/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "localhost".to_string())
 }
 
 /// Revisa la salud de contenedores en ejecucion y reinicia los que esten `unhealthy`.
@@ -130,6 +170,7 @@ async fn build_row(docker: &Docker, container: ContainerSummary) -> Row {
     let dns_name = dns_name_from_inspect(&inspect, &name);
 
     let health_class = health_to_css_class(&health).to_string();
+    let has_healthcheck = health_class != "na";
 
     Row {
         name,
@@ -142,6 +183,7 @@ async fn build_row(docker: &Docker, container: ContainerSummary) -> Row {
         dns_name,
         ports,
         compose_project,
+        has_healthcheck,
     }
 }
 

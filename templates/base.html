@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="{{ lang_code }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0f172a" />
+  {% block head %}{% endblock %}
+  <title>{% block title %}{% endblock %} · Docker Care</title>
+  <script src="/assets/theme.js"></script>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/status">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+      </span>
+      Docker Care
+    </a>
+    <nav class="nav">
+      <a href="/status" {% if active == "status" %}class="active"{% endif %}>{% if is_en %}Containers{% else %}Contenedores{% endif %}</a>
+      {% if is_coordinator %}
+      <a href="/nodes" {% if active == "nodes" %}class="active"{% endif %}>{% if is_en %}Nodes{% else %}Nodos{% endif %}</a>
+      {% endif %}
+      <a href="/config" {% if active == "config" %}class="active"{% endif %}>{% if is_en %}Settings{% else %}Configuración{% endif %}</a>
+    </nav>
+    <div class="topbar-right">
+      <div class="lang-switch" aria-label="language switch">
+        <a href="?lang=es" {% if !is_en %}class="active"{% endif %}>ES</a>
+        <a href="?lang=en" {% if is_en %}class="active"{% endif %}>EN</a>
+      </div>
+      <button type="button" class="theme-toggle" data-theme-toggle title="{% if is_en %}Toggle light/dark mode{% else %}Cambiar modo claro/oscuro{% endif %}" aria-label="{% if is_en %}Toggle light/dark mode{% else %}Cambiar modo claro/oscuro{% endif %}">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <span class="user-chip" title="{{ current_username }}">
+        <span class="avatar">{{ current_username.chars().next().unwrap_or('?') }}</span>
+        <span class="username">{{ current_username }}</span>
+      </span>
+      <form method="post" action="/logout" class="inline">
+        <button type="submit" class="btn btn-sm btn-ghost" title="{% if is_en %}Log out{% else %}Cerrar sesión{% endif %}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+          <span class="btn-label">{% if is_en %}Log out{% else %}Salir{% endif %}</span>
+        </button>
+      </form>
+    </div>
+  </div>
+</header>
+<main class="page {% block page_class %}{% endblock %}">
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

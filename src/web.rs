@@ -2,21 +2,24 @@
 
 use anyhow::Result;
 use askama::Template;
-use axum::extract::{Form, Path, Query, State};
-use axum::http::StatusCode;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Form, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use axum_extra::extract::CookieJar;
 use bollard::Docker;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use html_escape::encode_text;
 use serde::Deserialize;
 
-use crate::auth::{AuthenticatedUser, AuthStore, NodeInfo};
+use crate::auth::{AuthenticatedUser, AuthStore, ChildNode, Config};
 use crate::config::OperationMode;
-use crate::docker_client::{fetch_rows, restart_container, Row};
+use crate::docker_client::{fetch_rows, host_name, restart_container, Row};
+use crate::worker::{report_and_record, NodeReport, REPORT_INTERVAL_SECS};
 
 const SESSION_COOKIE: &str = "simple_docker_check_session";
 const LANG_COOKIE: &str = "docker_care_lang";
@@ -28,7 +31,12 @@ pub struct AppState {
     pub docker: Docker,
     /// Persistencia local para usuarios y sesiones.
     pub auth: AuthStore,
+    /// Cliente HTTP para reportar al coordinador.
+    pub http: reqwest::Client,
 }
+
+/// Un nodo se considera fuera de linea si no reporta en este tiempo.
+const OFFLINE_AFTER_SECS: i64 = (REPORT_INTERVAL_SECS as i64) * 3;
 
 #[derive(Clone, Copy)]
 enum Lang {
@@ -62,26 +70,74 @@ struct LangQuery {
     lang: Option<String>,
 }
 
-/// Grupo de contenedores manejados por docker-compose en un host.
-struct HostGroup {
-    /// Hostname del servidor Docker.
-    hostname: String,
-    /// Filas de contenedores en este grupo.
+/// Hoja de estilos compartida por todas las vistas.
+const APP_CSS: &str = include_str!("../templates/app.css");
+
+/// Script del selector de tema claro/oscuro.
+const THEME_JS: &str = include_str!("../templates/theme.js");
+
+/// Grupo de contenedores de un host: con healthcheck o sin healthcheck.
+struct ContainerGroup {
+    /// `true` para el grupo con healthcheck.
+    monitored: bool,
+    /// Contenedores del grupo, ya ordenados.
     rows: Vec<Row>,
+}
+
+/// Vista de un host (local o nodo hijo) en la pagina de estado.
+struct HostView {
+    /// Hostname a mostrar.
+    name: String,
+    /// `true` si es el host donde corre esta instancia (permite reiniciar).
+    is_local: bool,
+    /// `false` si el nodo no ha reportado recientemente.
+    online: bool,
+    /// Direccion desde la que reporta (solo nodos hijos).
+    address: String,
+    /// Antiguedad legible del ultimo reporte (solo nodos hijos).
+    last_seen_ago: String,
+    /// Grupos de contenedores (con/sin healthcheck).
+    groups: Vec<ContainerGroup>,
+    /// Totales por estado.
+    total: usize,
+    healthy: usize,
+    unhealthy: usize,
+    starting: usize,
+    unmonitored: usize,
+}
+
+/// Estado del enlace con el coordinador, mostrado en modo nodo.
+struct CoordinatorLink {
+    url: String,
+    last_report_ago: Option<String>,
+    last_error: Option<String>,
 }
 
 /// Plantilla Askama para renderizar la vista de `/status`.
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusPageTemplate<'a> {
-    /// Timestamp de generacion en formato RFC3339.
+    /// Timestamp de generacion en formato legible (UTC).
     generated_at: &'a str,
-    /// Grupos de contenedores manejados por compose, agrupados por host.
-    host_groups: &'a [HostGroup],
-    /// Contenedores sin proyecto docker-compose asociado.
-    unmanaged: &'a [Row],
+    /// Hosts a mostrar: el local primero y luego los nodos hijos.
+    hosts: &'a [HostView],
+    /// Totales agregados de todos los hosts.
+    total: usize,
+    healthy: usize,
+    unhealthy: usize,
+    starting: usize,
+    unmonitored: usize,
+    /// Nodos hijos en linea / registrados (modo coordinador).
+    nodes_online: usize,
+    nodes_total: usize,
+    /// Modo nodo: estado del enlace con el coordinador (None si no esta configurado).
+    coordinator: Option<CoordinatorLink>,
     /// Usuario actualmente autenticado.
     current_username: &'a str,
+    /// Muestra el enlace a nodos si la instancia es coordinador.
+    is_coordinator: bool,
+    /// Seccion activa de la navegacion.
+    active: &'a str,
     /// Idioma actual para la vista.
     lang_code: &'a str,
     /// Ayudante para condicionales de i18n.
@@ -124,36 +180,55 @@ struct SetupForm {
 #[template(path = "config.html")]
 struct ConfigTemplate<'a> {
     error: Option<&'a str>,
-    mode: &'a str,
-    api_key: &'a str,
+    notice: Option<&'a str>,
+    config: &'a Config,
+    /// Hostname del host Docker local.
+    hostname: &'a str,
+    /// Contenedores en ejecucion en el host local.
+    container_count: usize,
+    /// Antiguedad legible del ultimo reporte exitoso (modo nodo).
+    last_report_ago: Option<String>,
+    /// URL sugerida para que los nodos apunten a este coordinador.
+    /// URLs por interfaz de red para que los nodos alcancen a este coordinador.
+    coordinator_urls: &'a [CoordinatorUrl],
+    report_interval: u64,
+    current_username: &'a str,
+    is_coordinator: bool,
+    active: &'a str,
     lang_code: &'a str,
     is_en: bool,
+}
+
+/// Fila de la tabla de nodos hijos.
+struct NodeRowView {
+    node: ChildNode,
+    online: bool,
+    last_seen_ago: String,
+    unhealthy: usize,
 }
 
 /// Plantilla de coordinador - vista de nodos.
 #[derive(Template)]
 #[template(path = "coordinator.html")]
 struct CoordinatorTemplate<'a> {
-    nodes: &'a [NodeInfo],
+    nodes: &'a [NodeRowView],
+    /// URLs por interfaz de red para que los nodos alcancen a este coordinador.
+    coordinator_urls: &'a [CoordinatorUrl],
+    current_username: &'a str,
+    is_coordinator: bool,
+    active: &'a str,
     lang_code: &'a str,
     is_en: bool,
 }
 
 #[derive(Deserialize)]
-struct ConfigForm {
+struct ModeForm {
     mode: String,
-    new_api_key: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct AddNodeForm {
-    ip: String,
-    api_key: String,
-}
-
-#[derive(Deserialize)]
-struct ApiRegisterForm {
-    ip: String,
+struct CoordinatorForm {
+    url: String,
     api_key: String,
 }
 
@@ -161,16 +236,22 @@ struct ApiRegisterForm {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/", get(root_handler))
+        .route("/assets/app.css", get(css_handler))
+        .route("/assets/theme.js", get(theme_js_handler))
         .route("/status", get(status_handler))
-        .route("/config", get(config_get_handler).post(config_post_handler))
+        .route("/config", get(config_get_handler))
+        .route("/config/mode", post(config_mode_handler))
+        .route("/config/api-key/regenerate", post(config_regenerate_key_handler))
+        .route("/config/coordinator", post(config_coordinator_handler))
+        .route("/config/coordinator/remove", post(config_coordinator_remove_handler))
+        .route("/config/coordinator/report", post(config_report_now_handler))
         .route("/nodes", get(nodes_handler))
+        .route("/nodes/:node_id/remove", post(node_remove_handler))
         .route("/containers/:container_id/restart", post(restart_handler))
         .route("/login", get(login_get_handler).post(login_post_handler))
         .route("/setup", get(setup_get_handler).post(setup_post_handler))
         .route("/logout", post(logout_post_handler))
-        .route("/api/register-node", post(api_register_node_handler))
-        .route("/api/nodes", get(api_nodes_handler))
-        .route("/api/nodes/:node_id/remove", post(api_remove_node_handler))
+        .route("/api/v1/report", post(api_report_handler))
         .with_state(state)
 }
 
@@ -185,7 +266,11 @@ pub async fn run_server(state: AppState) -> Result<()> {
     println!("Docker Care web listening on http://localhost:{port}");
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    axum::serve(listener, app(state)).await?;
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
@@ -363,79 +448,125 @@ async fn status_handler(
 ) -> Response {
     let (jar, lang) = resolve_language(jar, &query);
 
-    let response = match ensure_authenticated(&state, &jar, lang) {
-        Ok(user) => match fetch_rows(&state.docker).await {
-            Ok(rows) => {
-                let generated_at = Utc::now().to_rfc3339();
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return (jar, response).into_response(),
+    };
 
-                // Separar contenedores en manejados por compose y no manejados
-                let mut managed: Vec<Row> = Vec::new();
-                let mut unmanaged: Vec<Row> = Vec::new();
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string())).into_response(),
+    };
+    let coordinator_mode = is_coordinator_mode(&config);
 
-                for row in rows {
-                    if row.compose_project.is_some() {
-                        managed.push(row);
-                    } else {
-                        unmanaged.push(row);
-                    }
-                }
+    let rows = match fetch_rows(&state.docker).await {
+        Ok(rows) => rows,
+        Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al consultar Docker", "Error querying Docker"), &err.to_string())).into_response(),
+    };
 
-                // Ordenar managed: primero los con healthcheck, luego los sin
-                managed.sort_by(|a, b| {
-                    let a_has_health = a.health != "No disponible";
-                    let b_has_health = b.health != "No disponible";
-                    if a_has_health != b_has_health {
-                        // Los con health primero
-                        b_has_health.cmp(&a_has_health)
-                    } else {
-                        // Dentro del mismo grupo, ordenar alfabéticamente
-                        a.name.to_lowercase().cmp(&b.name.to_lowercase())
-                    }
-                });
+    let now = Utc::now();
+    let mut hosts = vec![build_host_view(host_name(&state.docker).await, rows, true, true, String::new(), String::new())];
 
-                let hostname = std::fs::read_to_string("/etc/hostname")
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string()));
+    let mut nodes_online = 0;
+    let mut nodes_total = 0;
+    let mut coordinator = None;
 
-                let host_groups: Vec<HostGroup> = if managed.is_empty() {
-                    vec![]
-                } else {
-                    vec![HostGroup { hostname, rows: managed }]
-                };
-
-                // Ordenar unmanaged: primero los con healthcheck, luego los sin
-                unmanaged.sort_by(|a, b| {
-                    let a_has_health = a.health != "No disponible";
-                    let b_has_health = b.health != "No disponible";
-                    if a_has_health != b_has_health {
-                        // Los con health primero
-                        b_has_health.cmp(&a_has_health)
-                    } else {
-                        // Dentro del mismo grupo, ordenar alfabéticamente
-                        a.name.to_lowercase().cmp(&b.name.to_lowercase())
-                    }
-                });
-
-                let template = StatusPageTemplate {
-                    generated_at: &generated_at,
-                    host_groups: &host_groups,
-                    unmanaged: &unmanaged,
-                    current_username: &user.username,
-                    lang_code: lang.code(),
-                    is_en: lang.is_en(),
-                };
-
-                match template.render() {
-                    Ok(html) => (StatusCode::OK, Html(html)).into_response(),
-                    Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
-                }
+    if coordinator_mode {
+        let children = match state.auth.get_child_nodes() {
+            Ok(nodes) => nodes,
+            Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al obtener nodos", "Error getting nodes"), &err.to_string())).into_response(),
+        };
+        nodes_total = children.len();
+        for child in children {
+            let online = is_online(&child.last_seen, now);
+            if online {
+                nodes_online += 1;
             }
-            Err(err) => internal_error_response(lang, tr(lang, "Error al consultar Docker", "Error querying Docker"), &err.to_string()),
-        },
-        Err(response) => response,
+            let ago = time_ago(&child.last_seen, now, lang);
+            hosts.push(build_host_view(child.hostname, child.containers, false, online, child.address, ago));
+        }
+    } else if config.has_coordinator() {
+        coordinator = Some(CoordinatorLink {
+            url: config.coordinator_url.clone().unwrap_or_default(),
+            last_report_ago: config.last_report_at.as_deref().map(|t| time_ago(t, now, lang)),
+            last_error: config.last_report_error.clone(),
+        });
+    }
+
+    let sum = |f: fn(&HostView) -> usize| hosts.iter().map(f).sum::<usize>();
+    let generated_at = now.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+
+    let template = StatusPageTemplate {
+        generated_at: &generated_at,
+        hosts: &hosts,
+        total: sum(|h| h.total),
+        healthy: sum(|h| h.healthy),
+        unhealthy: sum(|h| h.unhealthy),
+        starting: sum(|h| h.starting),
+        unmonitored: sum(|h| h.unmonitored),
+        nodes_online,
+        nodes_total,
+        coordinator,
+        current_username: &user.username,
+        is_coordinator: coordinator_mode,
+        active: "status",
+        lang_code: lang.code(),
+        is_en: lang.is_en(),
+    };
+
+    let response = match template.render() {
+        Ok(html) => (StatusCode::OK, Html(html)).into_response(),
+        Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
     };
 
     (jar, response).into_response()
+}
+
+/// Agrupa los contenedores de un host en "con healthcheck" y "sin healthcheck".
+fn build_host_view(
+    name: String,
+    rows: Vec<Row>,
+    is_local: bool,
+    online: bool,
+    address: String,
+    last_seen_ago: String,
+) -> HostView {
+    let total = rows.len();
+    let (mut monitored, mut unmonitored): (Vec<Row>, Vec<Row>) =
+        rows.into_iter().partition(|row| row.has_healthcheck);
+
+    // Con healthcheck: primero los problemas (unhealthy, starting), luego por nombre
+    monitored.sort_by(|a, b| {
+        health_rank(&a.health_class)
+            .cmp(&health_rank(&b.health_class))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    unmonitored.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let count = |class: &str| monitored.iter().filter(|r| r.health_class == class).count();
+    let healthy = count("ok");
+    let unhealthy = count("bad");
+    let starting = count("warn");
+    let unmonitored_count = unmonitored.len();
+
+    let mut groups = vec![ContainerGroup { monitored: true, rows: monitored }];
+    if !unmonitored.is_empty() {
+        groups.push(ContainerGroup { monitored: false, rows: unmonitored });
+    }
+
+    HostView {
+        name,
+        is_local,
+        online,
+        address,
+        last_seen_ago,
+        groups,
+        total,
+        healthy,
+        unhealthy,
+        starting,
+        unmonitored: unmonitored_count,
+    }
 }
 
 async fn restart_handler(
@@ -458,205 +589,462 @@ async fn restart_handler(
 async fn config_get_handler(
     State(state): State<AppState>,
     jar: CookieJar,
+    headers: HeaderMap,
     Query(query): Query<LangQuery>,
 ) -> Response {
     let (jar, lang) = resolve_language(jar, &query);
-
     let response = match ensure_authenticated(&state, &jar, lang) {
-        Ok(_) => {
-            let config = match state.auth.get_or_create_config() {
-                Ok(cfg) => cfg,
-                Err(err) => {
-                    return (jar, internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string())).into_response();
-                }
-            };
-
-            let template = ConfigTemplate {
-                error: None,
-                mode: &config.mode,
-                api_key: &config.api_key,
-                lang_code: lang.code(),
-                is_en: lang.is_en(),
-            };
-
-            match template.render() {
-                Ok(html) => (StatusCode::OK, Html(html)).into_response(),
-                Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
-            }
-        }
+        Ok(user) => render_config(&state, &user, &headers, lang, None, None).await,
         Err(response) => response,
     };
-
     (jar, response).into_response()
 }
 
-async fn config_post_handler(
+async fn config_mode_handler(
     State(state): State<AppState>,
     jar: CookieJar,
-    Query(query): Query<LangQuery>,
-    Form(form): Form<ConfigForm>,
+    headers: HeaderMap,
+    Form(form): Form<ModeForm>,
 ) -> Response {
-    let (jar, lang) = resolve_language(jar, &query);
+    let lang = current_lang(&jar, &LangQuery::default());
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
 
-    if ensure_authenticated(&state, &jar, lang).is_err() {
-        return (jar, Redirect::to("/login").into_response()).into_response();
+    let Some(mode) = OperationMode::from_str(&form.mode) else {
+        return render_config(&state, &user, &headers, lang, Some(tr(lang, "Modo invalido.", "Invalid mode.")), None).await;
+    };
+
+    match state.auth.set_mode(mode.as_str()) {
+        Ok(()) => Redirect::to("/config").into_response(),
+        Err(err) => render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await,
+    }
+}
+
+async fn config_regenerate_key_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    match state.auth.regenerate_api_key() {
+        Ok(_) => render_config(
+            &state, &user, &headers, lang, None,
+            Some(tr(lang,
+                "Clave API regenerada. Actualiza la clave en todos los nodos registrados.",
+                "API key regenerated. Update the key on every registered node.")),
+        ).await,
+        Err(err) => render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await,
+    }
+}
+
+async fn config_coordinator_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Form(form): Form<CoordinatorForm>,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let url = normalize_url(&form.url);
+    let api_key = form.api_key.trim();
+    if url.is_empty() || api_key.is_empty() {
+        return render_config(&state, &user, &headers, lang,
+            Some(tr(lang, "La URL y la clave API del coordinador son obligatorias.", "Coordinator URL and API key are required.")), None).await;
     }
 
-    // Validar modo
-    if OperationMode::from_str(&form.mode).is_none() {
-        let config = match state.auth.get_or_create_config() {
-            Ok(cfg) => cfg,
-            Err(_) => {
-                return (jar, internal_error_response(lang, tr(lang, "Error de configuracion", "Configuration error"), tr(lang, "No valido", "Invalid"))).into_response();
-            }
-        };
-
-        let template = ConfigTemplate {
-            error: Some(tr(lang, "Modo invalido. Use 'coordinator' o 'node'.", "Invalid mode. Use 'coordinator' or 'node'.")),
-            mode: &config.mode,
-            api_key: &config.api_key,
-            lang_code: lang.code(),
-            is_en: lang.is_en(),
-        };
-
-        return (jar, match template.render() {
-            Ok(html) => (StatusCode::OK, Html(html)).into_response(),
-            Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar", "Rendering error"), &err.to_string()),
-        }).into_response();
-    }
-
-    // Obtener configuracion actual
     let config = match state.auth.get_or_create_config() {
         Ok(cfg) => cfg,
-        Err(err) => {
-            return (jar, internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string())).into_response();
-        }
+        Err(err) => return render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await,
     };
 
-    // Determinar nueva clave API
-    let api_key = if let Some(ref new_key) = form.new_api_key {
-        if !new_key.trim().is_empty() {
-            new_key.trim().to_string()
-        } else {
-            config.api_key.clone()
-        }
-    } else {
-        config.api_key.clone()
-    };
-
-    // Actualizar configuracion
-    if let Err(err) = state.auth.set_config(&form.mode, &api_key) {
-        let template = ConfigTemplate {
-            error: Some(err.to_string().leak()),
-            mode: &form.mode,
-            api_key: &api_key,
-            lang_code: lang.code(),
-            is_en: lang.is_en(),
-        };
-
-        return (jar, match template.render() {
-            Ok(html) => (StatusCode::OK, Html(html)).into_response(),
-            Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar", "Rendering error"), &err.to_string()),
-        }).into_response();
+    // Probar el enlace con un reporte real antes de guardar.
+    if let Err(err) = report_and_record(&state.docker, &state.auth, &state.http, &config.node_uid, &url, api_key).await {
+        let msg = format!("{}: {err}", tr(lang, "No se pudo registrar en el coordinador", "Could not register with the coordinator"));
+        return render_config(&state, &user, &headers, lang, Some(&msg), None).await;
     }
 
-    (jar, Redirect::to("/config").into_response()).into_response()
+    if let Err(err) = state.auth.set_coordinator(&url, api_key) {
+        return render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await;
+    }
+
+    render_config(&state, &user, &headers, lang, None,
+        Some(tr(lang, "Nodo registrado. El estado se enviará al coordinador cada minuto.", "Node registered. Status will be sent to the coordinator every minute."))).await
+}
+
+async fn config_coordinator_remove_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    match state.auth.clear_coordinator() {
+        Ok(()) => render_config(&state, &user, &headers, lang, None,
+            Some(tr(lang, "Este nodo dejó de reportar al coordinador.", "This node stopped reporting to the coordinator."))).await,
+        Err(err) => render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await,
+    }
+}
+
+async fn config_report_now_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await,
+    };
+    let (Some(url), Some(key)) = (config.coordinator_url.as_deref(), config.coordinator_api_key.as_deref()) else {
+        return Redirect::to("/config").into_response();
+    };
+
+    match report_and_record(&state.docker, &state.auth, &state.http, &config.node_uid, url, key).await {
+        Ok(()) => render_config(&state, &user, &headers, lang, None, Some(tr(lang, "Reporte enviado correctamente.", "Report sent successfully."))).await,
+        Err(err) => render_config(&state, &user, &headers, lang, Some(&err.to_string()), None).await,
+    }
+}
+
+async fn render_config(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    headers: &HeaderMap,
+    lang: Lang,
+    error: Option<&str>,
+    notice: Option<&str>,
+) -> Response {
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string()),
+    };
+
+    let hostname = host_name(&state.docker).await;
+    let container_count = fetch_rows(&state.docker).await.map(|r| r.len()).unwrap_or(0);
+    let last_report_ago = config.last_report_at.as_deref().map(|t| time_ago(t, Utc::now(), lang));
+    let coordinator_urls = coordinator_urls(headers);
+
+    let template = ConfigTemplate {
+        error,
+        notice,
+        config: &config,
+        hostname: &hostname,
+        container_count,
+        last_report_ago,
+        coordinator_urls: &coordinator_urls,
+        report_interval: REPORT_INTERVAL_SECS,
+        current_username: &user.username,
+        is_coordinator: is_coordinator_mode(&config),
+        active: "config",
+        lang_code: lang.code(),
+        is_en: lang.is_en(),
+    };
+
+    match template.render() {
+        Ok(html) => (StatusCode::OK, Html(html)).into_response(),
+        Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
+    }
 }
 
 async fn nodes_handler(
     State(state): State<AppState>,
     jar: CookieJar,
+    headers: HeaderMap,
     Query(query): Query<LangQuery>,
 ) -> Response {
     let (jar, lang) = resolve_language(jar, &query);
 
-    let response = match ensure_authenticated(&state, &jar, lang) {
-        Ok(_) => {
-            let nodes = match state.auth.get_nodes() {
-                Ok(n) => n,
-                Err(err) => {
-                    return (jar, internal_error_response(lang, tr(lang, "Error al obtener nodos", "Error getting nodes"), &err.to_string())).into_response();
-                }
-            };
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return (jar, response).into_response(),
+    };
 
-            let template = CoordinatorTemplate {
-                nodes: &nodes,
-                lang_code: lang.code(),
-                is_en: lang.is_en(),
-            };
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string())).into_response(),
+    };
+    if !is_coordinator_mode(&config) {
+        return (jar, Redirect::to("/config")).into_response();
+    }
 
-            match template.render() {
-                Ok(html) => (StatusCode::OK, Html(html)).into_response(),
-                Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
-            }
-        }
-        Err(response) => response,
+    let nodes = match state.auth.get_child_nodes() {
+        Ok(n) => n,
+        Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al obtener nodos", "Error getting nodes"), &err.to_string())).into_response(),
+    };
+
+    let now = Utc::now();
+    let nodes: Vec<NodeRowView> = nodes
+        .into_iter()
+        .map(|node| NodeRowView {
+            online: is_online(&node.last_seen, now),
+            last_seen_ago: time_ago(&node.last_seen, now, lang),
+            unhealthy: node.containers.iter().filter(|r| r.health_class == "bad").count(),
+            node,
+        })
+        .collect();
+
+    let coordinator_urls = coordinator_urls(&headers);
+    let template = CoordinatorTemplate {
+        nodes: &nodes,
+        coordinator_urls: &coordinator_urls,
+        current_username: &user.username,
+        is_coordinator: true,
+        active: "nodes",
+        lang_code: lang.code(),
+        is_en: lang.is_en(),
+    };
+
+    let response = match template.render() {
+        Ok(html) => (StatusCode::OK, Html(html)).into_response(),
+        Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
     };
 
     (jar, response).into_response()
 }
 
-async fn api_register_node_handler(
+async fn node_remove_handler(
     State(state): State<AppState>,
-    Form(form): Form<ApiRegisterForm>,
-) -> Response {
-    let ip = form.ip.trim();
-    let api_key = form.api_key.trim();
-
-    if ip.is_empty() || api_key.is_empty() {
-        return (StatusCode::BAD_REQUEST, "IP and API key are required").into_response();
-    }
-
-    // Verificar que el modo es coordinador
-    let config = match state.auth.get_or_create_config() {
-        Ok(cfg) => cfg,
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Configuration error").into_response(),
-    };
-
-    if config.mode != "coordinator" {
-        return (StatusCode::FORBIDDEN, "This instance is not a coordinator").into_response();
-    }
-
-    match state.auth.add_node(ip, api_key) {
-        Ok(_) => (StatusCode::CREATED, "Node registered successfully").into_response(),
-        Err(err) => {
-            let detail = format!("Error registering node: {}", err);
-            (StatusCode::INTERNAL_SERVER_ERROR, detail).into_response()
-        }
-    }
-}
-
-async fn api_nodes_handler(
-    State(state): State<AppState>,
-) -> (StatusCode, axum::response::Json<Vec<NodeInfo>>) {
-    let nodes = match state.auth.get_nodes() {
-        Ok(n) => n,
-        Err(_) => Vec::new(),
-    };
-
-    (StatusCode::OK, axum::response::Json(nodes))
-}
-
-async fn api_remove_node_handler(
-    State(state): State<AppState>,
+    jar: CookieJar,
     Path(node_id): Path<i64>,
 ) -> Response {
-    // Verificar autenticacion
-    let config = match state.auth.get_or_create_config() {
-        Ok(cfg) => cfg,
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Configuration error").into_response(),
-    };
-
-    if config.mode != "coordinator" {
-        return (StatusCode::FORBIDDEN, "This instance is not a coordinator").into_response();
+    let lang = current_lang(&jar, &LangQuery::default());
+    if let Err(response) = ensure_authenticated(&state, &jar, lang) {
+        return response;
     }
 
-    match state.auth.remove_node(node_id) {
-        Ok(_) => (StatusCode::OK, "Node removed").into_response(),
-        Err(err) => {
-            let detail = format!("Error removing node: {}", err);
-            (StatusCode::INTERNAL_SERVER_ERROR, detail).into_response()
-        }
+    match state.auth.remove_child_node(node_id) {
+        Ok(()) => Redirect::to("/nodes").into_response(),
+        Err(err) => internal_error_response(lang, tr(lang, "Error al eliminar nodo", "Error removing node"), &err.to_string()),
+    }
+}
+
+/// Recibe el reporte periodico de un nodo hijo.
+///
+/// Autenticacion: `Authorization: Bearer <clave API del coordinador>`.
+async fn api_report_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "configuration error"),
+    };
+
+    let provided = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if provided.is_empty() || !constant_time_eq(provided.as_bytes(), config.api_key.as_bytes()) {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid api key");
+    }
+
+    if !is_coordinator_mode(&config) {
+        return json_error(StatusCode::FORBIDDEN, "this instance is not a coordinator");
+    }
+
+    let report: NodeReport = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, &format!("invalid report: {err}")),
+    };
+
+    let node_uid = report.node_uid.trim();
+    if node_uid.is_empty() || node_uid.len() > 64 {
+        return json_error(StatusCode::BAD_REQUEST, "invalid node_uid");
+    }
+    if node_uid == config.node_uid {
+        return json_error(StatusCode::BAD_REQUEST, "a coordinator cannot register itself as a node");
+    }
+
+    let hostname: String = report.hostname.trim().chars().take(255).collect();
+    let hostname = if hostname.is_empty() { peer.ip().to_string() } else { hostname };
+    let version: String = report.version.chars().take(32).collect();
+
+    match state.auth.upsert_child_node(
+        node_uid,
+        &hostname,
+        &peer.ip().to_string(),
+        &version,
+        &report.containers,
+        &Utc::now().to_rfc3339(),
+    ) {
+        Ok(()) => (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({ "ok": true, "interval_secs": REPORT_INTERVAL_SECS })),
+        )
+            .into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (status, axum::Json(serde_json::json!({ "ok": false, "error": message }))).into_response()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn is_coordinator_mode(config: &Config) -> bool {
+    OperationMode::from_str(&config.mode) != Some(OperationMode::Node)
+}
+
+/// Normaliza la URL del coordinador: agrega `http://` si falta y quita la `/` final.
+fn normalize_url(raw: &str) -> String {
+    let url = raw.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return String::new();
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        format!("http://{url}")
+    }
+}
+
+/// URL sugerida para que los nodos alcancen a este coordinador.
+struct CoordinatorUrl {
+    /// Nombre de la interfaz de red (ej. `eth0`), o vacio si viene del navegador.
+    interface: String,
+    /// URL completa, ej. `http://192.168.1.10:9482`.
+    url: String,
+}
+
+/// Prefijos de interfaces virtuales que no sirven para que otros hosts lleguen aqui.
+const VIRTUAL_IFACE_PREFIXES: &[&str] = &["docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "kube", "lxc", "vnet"];
+
+/// URLs de este coordinador segun las IP de sus interfaces de red.
+///
+/// Usa el puerto con el que el navegador accedio (cabecera `Host`), o `PORT`.
+/// Si no hay interfaces utilizables, devuelve la URL vista por el navegador.
+fn coordinator_urls(headers: &HeaderMap) -> Vec<CoordinatorUrl> {
+    let host_header = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+
+    let port = host_header
+        .rsplit_once(':')
+        .filter(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .map(|(_, p)| p.to_string())
+        .or_else(|| std::env::var("PORT").ok())
+        .unwrap_or_else(|| "9482".to_string());
+    let default_port = matches!((scheme, port.as_str()), ("http", "80") | ("https", "443"));
+
+    let mut interfaces: Vec<(String, std::net::IpAddr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|iface| !iface.is_loopback())
+        .filter(|iface| !VIRTUAL_IFACE_PREFIXES.iter().any(|p| iface.name.starts_with(p)))
+        .map(|iface| (iface.name.clone(), iface.ip()))
+        .filter(|(_, ip)| match ip {
+            std::net::IpAddr::V4(v4) => !v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+        })
+        .collect();
+    // IPv4 primero, luego por nombre de interfaz
+    interfaces.sort_by(|a, b| a.1.is_ipv6().cmp(&b.1.is_ipv6()).then_with(|| a.0.cmp(&b.0)));
+
+    let mut urls: Vec<CoordinatorUrl> = interfaces
+        .into_iter()
+        .map(|(name, ip)| {
+            let host = match ip {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            let url = if default_port { format!("{scheme}://{host}") } else { format!("{scheme}://{host}:{port}") };
+            CoordinatorUrl { interface: name, url }
+        })
+        .collect();
+
+    if urls.is_empty() {
+        let host = if host_header.is_empty() { format!("localhost:{port}") } else { host_header.to_string() };
+        urls.push(CoordinatorUrl { interface: String::new(), url: format!("{scheme}://{host}") });
+    }
+
+    urls
+}
+
+fn parse_ts(ts: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(ts).ok().map(|t| t.with_timezone(&Utc))
+}
+
+fn is_online(last_seen: &str, now: DateTime<Utc>) -> bool {
+    parse_ts(last_seen).is_some_and(|t| (now - t).num_seconds() <= OFFLINE_AFTER_SECS)
+}
+
+/// Antiguedad legible: "hace 2 min" / "2 min ago".
+fn time_ago(ts: &str, now: DateTime<Utc>, lang: Lang) -> String {
+    let Some(t) = parse_ts(ts) else {
+        return ts.to_string();
+    };
+    let secs = (now - t).num_seconds().max(0);
+    let (value, unit_es, unit_en) = match secs {
+        0..=59 => (secs, "s", "s"),
+        60..=3599 => (secs / 60, "min", "min"),
+        3600..=86399 => (secs / 3600, "h", "h"),
+        _ => (secs / 86400, "d", "d"),
+    };
+    match lang {
+        Lang::Es => format!("hace {value} {unit_es}"),
+        Lang::En => format!("{value} {unit_en} ago"),
+    }
+}
+
+async fn css_handler() -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        APP_CSS,
+    )
+        .into_response()
+}
+
+async fn theme_js_handler() -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        THEME_JS,
+    )
+        .into_response()
+}
+
+/// Prioridad de orden para estados de salud: problemas primero.
+fn health_rank(health_class: &str) -> u8 {
+    match health_class {
+        "bad" => 0,
+        "warn" => 1,
+        "ok" => 2,
+        _ => 3,
     }
 }
 
@@ -738,7 +1126,7 @@ fn render_setup(lang: Lang, error: Option<&str>) -> Response {
 
 fn internal_error_response(lang: Lang, title: &str, detail: &str) -> Response {
     let error_html = format!(
-        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\" /><title>{}</title></head><body><h1>{}</h1><p>{}</p></body></html>",
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>{} - Docker Care</title><script src=\"/assets/theme.js\"></script><link rel=\"stylesheet\" href=\"/assets/app.css\" /></head><body class=\"auth-page\"><section class=\"auth-card\"><div class=\"alert alert-error\"><strong>{}</strong><span>{}</span></div><a class=\"btn btn-secondary\" href=\"/status\">&larr; Docker Care</a></section></body></html>",
         lang.code(),
         encode_text(tr(lang, "Error", "Error")),
         encode_text(title),

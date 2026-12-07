@@ -18,13 +18,17 @@ async fn main() -> Result<()> {
     let docker = docker_client::connect()?;
     let auth = auth::AuthStore::new("data/docker-care.db")?;
     
-    // Inicializa la configuracion si no existe
-    let _ = auth.get_or_create_config()?;
-    let mode = config::get_mode(&auth)?;
-    let api_key = config::get_api_key(&auth)?;
-    println!("Docker Care mode: {} | API Key: {}", mode.as_str(), api_key);
+    // Inicializa la configuracion si no existe (modo coordinador por defecto)
+    let cfg = auth.get_or_create_config()?;
+    println!("Docker Care mode: {}", cfg.mode);
+
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent(concat!("docker-care/", env!("CARGO_PKG_VERSION")))
+        .build()?;
 
     worker::start_health_worker(docker.clone());
+    worker::start_report_worker(docker.clone(), auth.clone(), http.clone());
 
-    web::run_server(web::AppState { docker, auth }).await
+    web::run_server(web::AppState { docker, auth, http }).await
 }

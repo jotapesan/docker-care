@@ -43,6 +43,20 @@ Puedes cambiarlo con:
 PORT=18080 cargo run
 ```
 
+### Modos: coordinador y nodo
+
+Cada instancia funciona en uno de dos modos (se cambia en **Configuración**):
+
+- **Coordinador** (predeterminado): monitorea los contenedores del host local y muestra también los de los nodos hijos registrados, cada uno en su propia sección con estado en línea / sin conexión.
+- **Nodo**: monitorea el host local y envía cada 1 minuto el estado de sus contenedores al coordinador.
+
+Para agregar un nodo:
+
+1. En el coordinador, abre **Configuración** y copia la URL y la clave API.
+2. En el otro host, cambia el modo a **Nodo** y registra el coordinador con esa URL y clave. Se envía un reporte de prueba y la configuración solo se guarda si funciona.
+
+Los nodos reportan con `POST /api/v1/report` y el encabezado `Authorization: Bearer <clave API del coordinador>`. Un nodo se marca **sin conexión** si no reporta en 3 minutos. Los contenedores de los nodos se ven en modo lectura: el reinicio automático de contenedores `unhealthy` lo hace cada nodo en su host.
+
 ### Ejecutar con Docker
 
 ```bash
@@ -116,6 +130,20 @@ You can override it with:
 ```bash
 PORT=18080 cargo run
 ```
+
+### Modes: coordinator and node
+
+Each instance runs in one of two modes (changed under **Settings**):
+
+- **Coordinator** (default): monitors the local host's containers and also shows those of registered child nodes, each in its own section with online / offline status.
+- **Node**: monitors the local host and sends its containers' state to the coordinator every minute.
+
+To add a node:
+
+1. On the coordinator, open **Settings** and copy the URL and API key.
+2. On the other host, switch the mode to **Node** and register the coordinator with that URL and key. A test report is sent and settings are saved only if it succeeds.
+
+Nodes report via `POST /api/v1/report` with the header `Authorization: Bearer <coordinator API key>`. A node is marked **offline** if it doesn't report for 3 minutes. Node containers are read-only on the coordinator: each node auto-restarts its own `unhealthy` containers.
 
 ### Run with Docker
 
