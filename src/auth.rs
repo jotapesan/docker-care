@@ -19,6 +19,52 @@ pub struct AuthStore {
     db_path: String,
 }
 
+/// Perfil de acceso de un usuario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// Acceso total: reiniciar, configurar, gestionar nodos y usuarios.
+    Admin,
+    /// Solo lectura: listado de contenedores y sus logs.
+    Logs,
+}
+
+impl Profile {
+    /// Convierte el codigo de formulario o base de datos.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "admin" => Some(Self::Admin),
+            "logs" => Some(Self::Logs),
+            _ => None,
+        }
+    }
+
+    /// Codigo con el que se persiste el perfil.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Logs => "logs",
+        }
+    }
+
+    /// Lee el valor persistido. Un valor desconocido recibe el menor privilegio.
+    fn from_db(code: &str) -> Self {
+        Self::from_code(code).unwrap_or(Self::Logs)
+    }
+}
+
+/// Usuario listado en la gestion de usuarios.
+#[derive(Debug, Clone)]
+pub struct UserAccount {
+    /// Identificador unico.
+    pub id: i64,
+    /// Nombre de usuario.
+    pub username: String,
+    /// Perfil de acceso.
+    pub profile: Profile,
+    /// Fecha de creacion (UTC).
+    pub created_at: String,
+}
+
 /// Usuario autenticado recuperado desde una sesion valida.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedUser {
@@ -26,6 +72,15 @@ pub struct AuthenticatedUser {
     pub id: i64,
     /// Nombre de usuario.
     pub username: String,
+    /// Perfil de acceso.
+    pub profile: Profile,
+}
+
+impl AuthenticatedUser {
+    /// Indica si puede ejecutar acciones de administracion.
+    pub fn is_admin(&self) -> bool {
+        self.profile == Profile::Admin
+    }
 }
 
 /// Configuracion de la instancia.
@@ -98,13 +153,13 @@ impl AuthStore {
             return Err(anyhow!("already initialized"));
         }
 
-        self.create_user(username, password)
+        self.create_user(username, password, Profile::Admin)
     }
 
     /// Verifica credenciales y devuelve el usuario autenticado si son validas.
     pub fn authenticate(&self, username: &str, password: &str) -> Result<Option<AuthenticatedUser>> {
         let conn = self.open()?;
-        let mut stmt = conn.prepare("SELECT id, username, password_hash FROM users WHERE username = ?1")?;
+        let mut stmt = conn.prepare("SELECT id, username, password_hash, profile FROM users WHERE username = ?1")?;
         let mut rows = stmt.query(params![username])?;
 
         let Some(row) = rows.next()? else {
@@ -119,6 +174,7 @@ impl AuthStore {
             Ok(Some(AuthenticatedUser {
                 id: user_id,
                 username: user_name,
+                profile: Profile::from_db(&row.get::<_, String>(3)?),
             }))
         } else {
             Ok(None)
@@ -142,7 +198,7 @@ impl AuthStore {
     pub fn user_by_session(&self, token: &str) -> Result<Option<AuthenticatedUser>> {
         let conn = self.open()?;
         let mut stmt = conn.prepare(
-            "SELECT u.id, u.username
+            "SELECT u.id, u.username, u.profile
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token = ?1",
@@ -156,6 +212,7 @@ impl AuthStore {
         Ok(Some(AuthenticatedUser {
             id: row.get(0)?,
             username: row.get(1)?,
+            profile: Profile::from_db(&row.get::<_, String>(2)?),
         }))
     }
 
@@ -313,13 +370,50 @@ impl AuthStore {
         Ok(())
     }
 
-    fn create_user(&self, username: &str, password: &str) -> Result<i64> {
+    /// Lista los usuarios ordenados por nombre.
+    pub fn list_users(&self) -> Result<Vec<UserAccount>> {
+        let conn = self.open()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, username, profile, created_at FROM users ORDER BY lower(username)",
+        )?;
+        let users = stmt
+            .query_map([], |row| {
+                Ok(UserAccount {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    profile: Profile::from_db(&row.get::<_, String>(2)?),
+                    created_at: row.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(users)
+    }
+
+    /// Cambia el perfil de un usuario.
+    pub fn set_profile(&self, user_id: i64, profile: Profile) -> Result<()> {
+        self.open()?.execute(
+            "UPDATE users SET profile = ?1 WHERE id = ?2",
+            params![profile.code(), user_id],
+        )?;
+        Ok(())
+    }
+
+    /// Elimina un usuario y sus sesiones.
+    pub fn delete_user(&self, user_id: i64) -> Result<()> {
+        let conn = self.open()?;
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        conn.execute("DELETE FROM users WHERE id = ?1", params![user_id])?;
+        Ok(())
+    }
+
+    /// Crea un usuario con el perfil indicado.
+    pub fn create_user(&self, username: &str, password: &str, profile: Profile) -> Result<i64> {
         let password_hash = hash_password(password)?;
         let conn = self.open()?;
 
         conn.execute(
-            "INSERT INTO users (username, password_hash) VALUES (?1, ?2)",
-            params![username, password_hash],
+            "INSERT INTO users (username, password_hash, profile) VALUES (?1, ?2, ?3)",
+            params![username, password_hash, profile.code()],
         )?;
 
         Ok(conn.last_insert_rowid())
@@ -365,6 +459,9 @@ impl AuthStore {
             );
             ",
         )?;
+
+        // Los usuarios anteriores a los perfiles tenian acceso total.
+        add_column_if_missing(&conn, "users", "profile", "TEXT NOT NULL DEFAULT 'admin'")?;
 
         // Migraciones incrementales de la tabla config (bases creadas por versiones previas).
         let legacy_config = add_column_if_missing(&conn, "config", "coordinator_url", "TEXT")?;

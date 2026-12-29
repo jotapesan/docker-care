@@ -6,10 +6,26 @@
 use std::cmp::Ordering;
 
 use anyhow::Result;
-use bollard::container::{InspectContainerOptions, ListContainersOptions, RestartContainerOptions};
+use bollard::container::{
+    InspectContainerOptions, ListContainersOptions, LogsOptions, RestartContainerOptions,
+};
 use bollard::models::{ContainerInspectResponse, ContainerSummary, Port};
 use bollard::Docker;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+
+/// Tamano maximo de log que se envia al navegador.
+const MAX_LOG_BYTES: usize = 1024 * 1024;
+
+/// Ultimas lineas del log de un contenedor.
+pub struct ContainerLogs {
+    /// Nombre del contenedor.
+    pub name: String,
+    /// Texto del log (stdout y stderr, con timestamps).
+    pub text: String,
+    /// `true` si se descartaron lineas antiguas por tamano.
+    pub truncated: bool,
+}
 
 /// Fila del reporte de estado mostrado en la pagina `/status`.
 ///
@@ -142,6 +158,72 @@ pub async fn restart_container(docker: &Docker, container_id_or_name: &str) -> R
         .restart_container(container_id_or_name, None::<RestartContainerOptions>)
         .await?;
     Ok(())
+}
+
+/// Lee las ultimas `tail` lineas de stdout/stderr de un contenedor.
+pub async fn container_logs(docker: &Docker, container_id: &str, tail: u32) -> Result<ContainerLogs> {
+    let details = docker
+        .inspect_container(container_id, None::<InspectContainerOptions>)
+        .await?;
+    let name = details
+        .name
+        .unwrap_or_else(|| container_id.to_string())
+        .trim_start_matches('/')
+        .to_string();
+
+    let options = LogsOptions::<String> {
+        stdout: true,
+        stderr: true,
+        timestamps: true,
+        tail: tail.to_string(),
+        ..Default::default()
+    };
+
+    let mut stream = docker.logs(container_id, Some(options));
+    let mut text = String::new();
+    let mut truncated = false;
+    while let Some(chunk) = stream.next().await {
+        text.push_str(&String::from_utf8_lossy(&chunk?.into_bytes()));
+        // Se recorta con holgura para no mover el buffer en cada fragmento.
+        if text.len() > MAX_LOG_BYTES * 2 {
+            truncated |= keep_tail(&mut text, MAX_LOG_BYTES);
+        }
+    }
+    truncated |= keep_tail(&mut text, MAX_LOG_BYTES);
+
+    Ok(ContainerLogs { name, text: strip_ansi(&text), truncated })
+}
+
+/// Conserva como maximo los ultimos `max` bytes. Devuelve `true` si recorto.
+fn keep_tail(text: &mut String, max: usize) -> bool {
+    if text.len() <= max {
+        return false;
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text.drain(..start);
+    true
+}
+
+/// Quita las secuencias de escape ANSI (colores) que ensucian la vista HTML.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.next_if_eq(&'[').is_some() {
+            // Secuencia CSI: termina en el primer byte entre '@' y '~'.
+            for n in chars.by_ref() {
+                if ('@'..='~').contains(&n) {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 async fn build_row(docker: &Docker, container: ContainerSummary) -> Row {

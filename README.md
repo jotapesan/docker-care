@@ -43,6 +43,13 @@ Puedes cambiarlo con:
 PORT=18080 cargo run
 ```
 
+### Perfiles de usuario y logs
+
+- **Administrador**: acceso total (reiniciar, configuración, nodos y usuarios). El primer usuario y los ya existentes tienen este perfil.
+- **Logs**: solo ve el listado de contenedores y sus logs. No puede reiniciar ni acceder a configuración, nodos o usuarios.
+
+Los usuarios se crean en **Usuarios**. El botón **Logs** de cada contenedor muestra las últimas 100 a 5000 líneas (máximo 1 MiB), con filtro y seguimiento cada 5 s. Solo está disponible para los contenedores del host local; para los de un nodo, ingresa a la interfaz de ese nodo.
+
 ### Modos: coordinador y nodo
 
 Cada instancia funciona en uno de dos modos (se cambia en **Configuración**):
@@ -130,6 +137,13 @@ You can override it with:
 ```bash
 PORT=18080 cargo run
 ```
+
+### User profiles and logs
+
+- **Administrator**: full access (restart, settings, nodes and users). The first user and all existing users get this profile.
+- **Logs**: only sees the container list and their logs. Cannot restart, nor access settings, nodes or users.
+
+Users are created under **Users**. Each container's **Logs** button shows the last 100 to 5000 lines (1 MiB max), with filtering and 5 s follow. It is only available for local host containers; for a node's containers, use that node's own interface.
 
 ### Modes: coordinator and node
 

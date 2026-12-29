@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block head %}{% if auto_refresh %}<meta http-equiv="refresh" content="5" />{% endif %}{% endblock %}
+{% block title %}Logs {{ logs.name }}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Logs · <span class="mono">{{ logs.name }}</span></h1>
+    <p class="page-subtitle">
+      <span>{% if is_en %}Last {{ tail }} lines (stdout and stderr, UTC){% else %}Últimas {{ tail }} líneas (stdout y stderr, UTC){% endif %}</span>
+      {% if auto_refresh %}<span class="tag">{% if is_en %}Auto-refresh every 5s{% else %}Auto-refresco cada 5s{% endif %}</span>{% endif %}
+    </p>
+  </div>
+  <div class="page-actions">
+    <a href="/status" class="btn btn-secondary">&larr; {% if is_en %}Containers{% else %}Contenedores{% endif %}</a>
+    <a href="/containers/{{ container_id }}/logs?tail={{ tail }}{% if !auto_refresh %}&amp;auto=1{% endif %}" class="btn btn-secondary">{% if auto_refresh %}{% if is_en %}Pause{% else %}Pausar{% endif %}{% else %}{% if is_en %}Follow{% else %}Seguir{% endif %}{% endif %}</a>
+    <a href="/containers/{{ container_id }}/logs?tail={{ tail }}{% if auto_refresh %}&amp;auto=1{% endif %}" class="btn btn-primary">{% if is_en %}Refresh{% else %}Recargar{% endif %}</a>
+  </div>
+</div>
+
+<form method="get" action="/containers/{{ container_id }}/logs" class="toolbar">
+  <div class="search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+    <input id="log-filter" type="search" placeholder="{% if is_en %}Filter lines…{% else %}Filtrar líneas…{% endif %}" aria-label="{% if is_en %}Filter lines{% else %}Filtrar líneas{% endif %}" />
+  </div>
+  <div>
+    <select name="tail" aria-label="{% if is_en %}Number of lines{% else %}Cantidad de líneas{% endif %}" onchange="this.form.submit()">
+      {% for option in tail_options %}
+      <option value="{{ option }}" {% if option.clone() == tail %}selected{% endif %}>{{ option }} {% if is_en %}lines{% else %}líneas{% endif %}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% if auto_refresh %}<input type="hidden" name="auto" value="1" />{% endif %}
+</form>
+
+{% if logs.truncated %}
+<div class="alert alert-warn">{% if is_en %}Output too large: only the last 1 MiB is shown.{% else %}Salida demasiado grande: solo se muestra el último 1 MiB.{% endif %}</div>
+{% endif %}
+
+<section class="panel">
+  {% if logs.text.is_empty() %}
+  <div class="empty-state"><h3>{% if is_en %}This container has no logs{% else %}Este contenedor no tiene logs{% endif %}</h3></div>
+  {% else %}
+  <pre class="log-view" id="log-view">{{ logs.text }}</pre>
+  {% endif %}
+</section>
+
+<script>
+  (function () {
+    const view = document.getElementById("log-view");
+    const input = document.getElementById("log-filter");
+    if (!view) return;
+    const lines = view.textContent.split("\n");
+    const key = "log-filter:" + location.pathname;
+
+    function apply() {
+      const term = input.value.toLowerCase();
+      view.textContent = lines.filter(function (l) { return l.toLowerCase().includes(term); }).join("\n");
+      view.scrollTop = view.scrollHeight;
+      sessionStorage.setItem(key, input.value);
+    }
+
+    // El filtro se conserva entre recargas automaticas.
+    input.value = sessionStorage.getItem(key) || "";
+    input.addEventListener("input", apply);
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") e.preventDefault(); });
+    apply();
+  })();
+</script>
+{% endblock %}
