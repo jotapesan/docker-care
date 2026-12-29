@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+
+{% block title %}{% if is_en %}Users{% else %}Usuarios{% endif %}{% endblock %}
+{% block page_class %}page-narrow{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{% if is_en %}Users{% else %}Usuarios{% endif %}</h1>
+    <p class="page-subtitle">{% if is_en %}Accounts and access profiles{% else %}Cuentas y perfiles de acceso{% endif %}</p>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<div class="alert alert-error"><strong>Error</strong><span>{{ error }}</span></div>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-header">
+    <div class="panel-title">{% if is_en %}Accounts{% else %}Cuentas{% endif %}</div>
+    <span class="count-badge">{{ users.len() }}</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>{% if is_en %}User{% else %}Usuario{% endif %}</th>
+          <th>{% if is_en %}Profile{% else %}Perfil{% endif %}</th>
+          <th class="actions"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for user in users %}
+        <tr>
+          <td class="cell-primary">
+            <span class="cell-name">{{ user.username }}</span>
+            <span class="cell-sub">{{ user.created_at }} UTC</span>
+          </td>
+          <td data-label="{% if is_en %}Profile{% else %}Perfil{% endif %}">
+            {% if user.id == current_user_id %}
+            <span class="tag">{% if is_en %}Administrator{% else %}Administrador{% endif %}</span>
+            {% else %}
+            <form method="post" action="/users/{{ user.id }}/profile" class="inline">
+              <select name="profile" aria-label="{% if is_en %}Profile{% else %}Perfil{% endif %}" onchange="this.form.submit()">
+                <option value="admin" {% if user.profile.code() == "admin" %}selected{% endif %}>{% if is_en %}Administrator{% else %}Administrador{% endif %}</option>
+                <option value="logs" {% if user.profile.code() == "logs" %}selected{% endif %}>Logs</option>
+              </select>
+            </form>
+            {% endif %}
+          </td>
+          <td class="actions">
+            {% if user.id != current_user_id %}
+            <form method="post" action="/users/{{ user.id }}/remove" class="inline"
+                  onsubmit="return confirm('{% if is_en %}Delete this user?{% else %}¿Eliminar este usuario?{% endif %}');">
+              <button type="submit" class="btn btn-sm btn-danger">{% if is_en %}Delete{% else %}Eliminar{% endif %}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-header">
+    <div class="panel-title">{% if is_en %}New user{% else %}Nuevo usuario{% endif %}</div>
+  </div>
+  <div class="panel-body">
+    <form method="post" action="/users">
+      <div class="field">
+        <label for="username">{% if is_en %}Username{% else %}Usuario{% endif %}</label>
+        <input type="text" id="username" name="username" autocomplete="off" required />
+      </div>
+      <div class="field">
+        <label for="password">{% if is_en %}Password{% else %}Contraseña{% endif %}</label>
+        <input type="password" id="password" name="password" autocomplete="new-password" minlength="8" required />
+        <p class="help">{% if is_en %}At least 8 characters.{% else %}Mínimo 8 caracteres.{% endif %}</p>
+      </div>
+      <div class="field">
+        <label for="profile">{% if is_en %}Profile{% else %}Perfil{% endif %}</label>
+        <select id="profile" name="profile">
+          <option value="logs">Logs</option>
+          <option value="admin">{% if is_en %}Administrator{% else %}Administrador{% endif %}</option>
+        </select>
+        <p class="help">{% if is_en %}Logs: can only see containers and their logs. Administrator: full access.{% else %}Logs: solo puede ver los contenedores y sus logs. Administrador: acceso total.{% endif %}</p>
+      </div>
+      <button type="submit" class="btn btn-primary">{% if is_en %}Create user{% else %}Crear usuario{% endif %}</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

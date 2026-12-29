@@ -43,7 +43,7 @@
   {% else %}
   <div class="alert alert-warn">
     <strong>{% if is_en %}This node is not registered with a coordinator{% else %}Este nodo no está registrado en un coordinador{% endif %}</strong>
-    <span>{% if is_en %}Its containers are monitored locally only.{% else %}Sus contenedores solo se monitorean localmente.{% endif %} <a href="/config">{% if is_en %}Register now{% else %}Registrar ahora{% endif %} →</a></span>
+    <span>{% if is_en %}Its containers are monitored locally only.{% else %}Sus contenedores solo se monitorean localmente.{% endif %} {% if is_admin %}<a href="/config">{% if is_en %}Register now{% else %}Registrar ahora{% endif %} →</a>{% endif %}</span>
   </div>
   {% endif %}
 {% endif %}
@@ -184,10 +184,13 @@
             <td class="cell-muted" data-label="{% if is_en %}Status{% else %}Estado{% endif %}">{{ row.status }}</td>
             {% if host.is_local %}
             <td class="actions">
+              <a href="/containers/{{ row.full_id }}/logs" class="btn btn-sm btn-secondary">Logs</a>
+              {% if is_admin %}
               <form method="post" action="/containers/{{ row.full_id }}/restart" class="inline"
                     onsubmit="return confirm('{% if is_en %}Restart container{% else %}¿Reiniciar contenedor{% endif %} {{ row.name }}?');">
                 <button type="submit" class="btn btn-sm btn-secondary">{% if is_en %}Restart{% else %}Reiniciar{% endif %}</button>
               </form>
+              {% endif %}
             </td>
             {% endif %}
           </tr>
@@ -202,7 +205,7 @@
 </section>
 {% endfor %}
 
-{% if is_coordinator && nodes_total == 0 %}
+{% if is_admin && is_coordinator && nodes_total == 0 %}
 <div class="hint">
   {% if is_en %}Want to monitor more hosts? Install docker-care on them in <strong>Node</strong> mode and register them with this coordinator's API key.{% else %}¿Quieres monitorear más hosts? Instala docker-care en ellos en modo <strong>Nodo</strong> y regístralos con la clave API de este coordinador.{% endif %}
   <a href="/nodes">{% if is_en %}How to add nodes{% else %}Cómo agregar nodos{% endif %} →</a>

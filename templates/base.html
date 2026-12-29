@@ -21,9 +21,14 @@
     <nav class="nav">
       <a href="/status" {% if active == "status" %}class="active"{% endif %}>{% if is_en %}Containers{% else %}Contenedores{% endif %}</a>
       {% if is_coordinator %}
+      {% if is_admin %}
       <a href="/nodes" {% if active == "nodes" %}class="active"{% endif %}>{% if is_en %}Nodes{% else %}Nodos{% endif %}</a>
       {% endif %}
+      {% endif %}
+      {% if is_admin %}
+      <a href="/users" {% if active == "users" %}class="active"{% endif %}>{% if is_en %}Users{% else %}Usuarios{% endif %}</a>
       <a href="/config" {% if active == "config" %}class="active"{% endif %}>{% if is_en %}Settings{% else %}Configuración{% endif %}</a>
+      {% endif %}
     </nav>
     <div class="topbar-right">
       <div class="lang-switch" aria-label="language switch">

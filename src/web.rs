@@ -16,13 +16,19 @@ use chrono::{DateTime, Utc};
 use html_escape::encode_text;
 use serde::Deserialize;
 
-use crate::auth::{AuthenticatedUser, AuthStore, ChildNode, Config};
+use crate::auth::{AuthenticatedUser, AuthStore, ChildNode, Config, Profile, UserAccount};
 use crate::config::OperationMode;
-use crate::docker_client::{fetch_rows, host_name, restart_container, Row};
+use crate::docker_client::{
+    container_logs, fetch_rows, host_name, restart_container, ContainerLogs, Row,
+};
 use crate::worker::{report_and_record, NodeReport, REPORT_INTERVAL_SECS};
 
 const SESSION_COOKIE: &str = "simple_docker_check_session";
 const LANG_COOKIE: &str = "docker_care_lang";
+
+/// Cantidades de lineas ofrecidas en la vista de logs.
+const TAIL_OPTIONS: [u32; 4] = [100, 500, 1000, 5000];
+const DEFAULT_TAIL: u32 = 500;
 
 /// Estado compartido de la aplicacion web.
 #[derive(Clone)]
@@ -134,6 +140,8 @@ struct StatusPageTemplate<'a> {
     coordinator: Option<CoordinatorLink>,
     /// Usuario actualmente autenticado.
     current_username: &'a str,
+    /// Habilita las acciones de administracion.
+    is_admin: bool,
     /// Muestra el enlace a nodos si la instancia es coordinador.
     is_coordinator: bool,
     /// Seccion activa de la navegacion.
@@ -193,6 +201,7 @@ struct ConfigTemplate<'a> {
     coordinator_urls: &'a [CoordinatorUrl],
     report_interval: u64,
     current_username: &'a str,
+    is_admin: bool,
     is_coordinator: bool,
     active: &'a str,
     lang_code: &'a str,
@@ -215,10 +224,62 @@ struct CoordinatorTemplate<'a> {
     /// URLs por interfaz de red para que los nodos alcancen a este coordinador.
     coordinator_urls: &'a [CoordinatorUrl],
     current_username: &'a str,
+    is_admin: bool,
     is_coordinator: bool,
     active: &'a str,
     lang_code: &'a str,
     is_en: bool,
+}
+
+/// Plantilla de logs de un contenedor local.
+#[derive(Template)]
+#[template(path = "logs.html")]
+struct LogsTemplate<'a> {
+    logs: &'a ContainerLogs,
+    container_id: &'a str,
+    tail: u32,
+    tail_options: &'a [u32],
+    auto_refresh: bool,
+    current_username: &'a str,
+    is_admin: bool,
+    is_coordinator: bool,
+    active: &'a str,
+    lang_code: &'a str,
+    is_en: bool,
+}
+
+/// Plantilla de gestion de usuarios.
+#[derive(Template)]
+#[template(path = "users.html")]
+struct UsersTemplate<'a> {
+    error: Option<&'a str>,
+    users: &'a [UserAccount],
+    current_user_id: i64,
+    current_username: &'a str,
+    is_admin: bool,
+    is_coordinator: bool,
+    active: &'a str,
+    lang_code: &'a str,
+    is_en: bool,
+}
+
+#[derive(Deserialize)]
+struct LogsQuery {
+    lang: Option<String>,
+    tail: Option<u32>,
+    auto: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct UserForm {
+    username: String,
+    password: String,
+    profile: String,
+}
+
+#[derive(Deserialize)]
+struct ProfileForm {
+    profile: String,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +309,10 @@ pub fn app(state: AppState) -> Router {
         .route("/nodes", get(nodes_handler))
         .route("/nodes/:node_id/remove", post(node_remove_handler))
         .route("/containers/:container_id/restart", post(restart_handler))
+        .route("/containers/:container_id/logs", get(logs_handler))
+        .route("/users", get(users_get_handler).post(users_create_handler))
+        .route("/users/:user_id/profile", post(user_profile_handler))
+        .route("/users/:user_id/remove", post(user_remove_handler))
         .route("/login", get(login_get_handler).post(login_post_handler))
         .route("/setup", get(setup_get_handler).post(setup_post_handler))
         .route("/logout", post(logout_post_handler))
@@ -508,6 +573,7 @@ async fn status_handler(
         nodes_total,
         coordinator,
         current_username: &user.username,
+        is_admin: user.is_admin(),
         is_coordinator: coordinator_mode,
         active: "status",
         lang_code: lang.code(),
@@ -576,13 +642,188 @@ async fn restart_handler(
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
 
-    if ensure_authenticated(&state, &jar, lang).is_err() {
-        return Redirect::to("/login").into_response();
+    if let Err(response) = ensure_admin(&state, &jar, lang) {
+        return response;
+    }
+    if !is_valid_container_ref(&container_id) {
+        return StatusCode::BAD_REQUEST.into_response();
     }
 
     match restart_container(&state.docker, &container_id).await {
         Ok(_) => Redirect::to("/status").into_response(),
         Err(err) => internal_error_response(lang, tr(lang, "Error al reiniciar contenedor", "Error restarting container"), &err.to_string()),
+    }
+}
+
+async fn logs_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(container_id): Path<String>,
+    Query(query): Query<LogsQuery>,
+) -> Response {
+    let (jar, lang) = resolve_language(jar, &LangQuery { lang: query.lang.clone() });
+
+    let user = match ensure_authenticated(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return (jar, response).into_response(),
+    };
+    if !is_valid_container_ref(&container_id) {
+        return (jar, StatusCode::BAD_REQUEST).into_response();
+    }
+
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string())).into_response(),
+    };
+
+    let tail = query.tail.filter(|t| TAIL_OPTIONS.contains(t)).unwrap_or(DEFAULT_TAIL);
+    let logs = match container_logs(&state.docker, &container_id, tail).await {
+        Ok(logs) => logs,
+        Err(err) => return (jar, internal_error_response(lang, tr(lang, "Error al leer los logs", "Error reading logs"), &err.to_string())).into_response(),
+    };
+
+    let template = LogsTemplate {
+        logs: &logs,
+        container_id: &container_id,
+        tail,
+        tail_options: &TAIL_OPTIONS,
+        auto_refresh: query.auto == Some(1),
+        current_username: &user.username,
+        is_admin: user.is_admin(),
+        is_coordinator: is_coordinator_mode(&config),
+        active: "status",
+        lang_code: lang.code(),
+        is_en: lang.is_en(),
+    };
+
+    let response = match template.render() {
+        // Los logs pueden contener datos sensibles: no se guardan en cache.
+        Ok(html) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Html(html)).into_response(),
+        Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
+    };
+
+    (jar, response).into_response()
+}
+
+async fn users_get_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Query(query): Query<LangQuery>,
+) -> Response {
+    let (jar, lang) = resolve_language(jar, &query);
+    let response = match ensure_admin(&state, &jar, lang) {
+        Ok(user) => render_users(&state, &user, lang, None),
+        Err(response) => response,
+    };
+    (jar, response).into_response()
+}
+
+async fn users_create_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(form): Form<UserForm>,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let admin = match ensure_admin(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let fail = |msg: &str| render_users(&state, &admin, lang, Some(msg));
+
+    let username = form.username.trim();
+    if username.is_empty() {
+        return fail(tr(lang, "El usuario no puede estar vacio.", "Username cannot be empty."));
+    }
+    if form.password.len() < 8 {
+        return fail(tr(lang, "La contrasena debe tener al menos 8 caracteres.", "Password must be at least 8 characters."));
+    }
+    let Some(profile) = Profile::from_code(&form.profile) else {
+        return fail(tr(lang, "Perfil invalido.", "Invalid profile."));
+    };
+    match state.auth.list_users() {
+        Ok(users) if users.iter().any(|u| u.username == username) => {
+            return fail(tr(lang, "Ese usuario ya existe.", "That user already exists."));
+        }
+        Ok(_) => {}
+        Err(err) => return fail(&err.to_string()),
+    }
+
+    match state.auth.create_user(username, &form.password, profile) {
+        Ok(_) => Redirect::to("/users").into_response(),
+        Err(err) => fail(&err.to_string()),
+    }
+}
+
+async fn user_profile_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(user_id): Path<i64>,
+    Form(form): Form<ProfileForm>,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let admin = match ensure_admin(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    // Impedir cambios sobre si mismo garantiza que siempre quede un administrador.
+    if user_id == admin.id {
+        return render_users(&state, &admin, lang, Some(tr(lang, "No puedes cambiar tu propio perfil.", "You cannot change your own profile.")));
+    }
+    let Some(profile) = Profile::from_code(&form.profile) else {
+        return render_users(&state, &admin, lang, Some(tr(lang, "Perfil invalido.", "Invalid profile.")));
+    };
+
+    match state.auth.set_profile(user_id, profile) {
+        Ok(()) => Redirect::to("/users").into_response(),
+        Err(err) => render_users(&state, &admin, lang, Some(&err.to_string())),
+    }
+}
+
+async fn user_remove_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(user_id): Path<i64>,
+) -> Response {
+    let lang = current_lang(&jar, &LangQuery::default());
+    let admin = match ensure_admin(&state, &jar, lang) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if user_id == admin.id {
+        return render_users(&state, &admin, lang, Some(tr(lang, "No puedes eliminar tu propio usuario.", "You cannot delete your own user.")));
+    }
+
+    match state.auth.delete_user(user_id) {
+        Ok(()) => Redirect::to("/users").into_response(),
+        Err(err) => render_users(&state, &admin, lang, Some(&err.to_string())),
+    }
+}
+
+fn render_users(state: &AppState, user: &AuthenticatedUser, lang: Lang, error: Option<&str>) -> Response {
+    let config = match state.auth.get_or_create_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return internal_error_response(lang, tr(lang, "Error al obtener configuracion", "Error getting configuration"), &err.to_string()),
+    };
+    let users = match state.auth.list_users() {
+        Ok(users) => users,
+        Err(err) => return internal_error_response(lang, tr(lang, "Error al consultar usuarios", "Error checking users"), &err.to_string()),
+    };
+
+    let template = UsersTemplate {
+        error,
+        users: &users,
+        current_user_id: user.id,
+        current_username: &user.username,
+        is_admin: user.is_admin(),
+        is_coordinator: is_coordinator_mode(&config),
+        active: "users",
+        lang_code: lang.code(),
+        is_en: lang.is_en(),
+    };
+
+    match template.render() {
+        Ok(html) => (StatusCode::OK, Html(html)).into_response(),
+        Err(err) => internal_error_response(lang, tr(lang, "Error al renderizar plantilla", "Template rendering error"), &err.to_string()),
     }
 }
 
@@ -593,7 +834,7 @@ async fn config_get_handler(
     Query(query): Query<LangQuery>,
 ) -> Response {
     let (jar, lang) = resolve_language(jar, &query);
-    let response = match ensure_authenticated(&state, &jar, lang) {
+    let response = match ensure_admin(&state, &jar, lang) {
         Ok(user) => render_config(&state, &user, &headers, lang, None, None).await,
         Err(response) => response,
     };
@@ -607,7 +848,7 @@ async fn config_mode_handler(
     Form(form): Form<ModeForm>,
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
-    let user = match ensure_authenticated(&state, &jar, lang) {
+    let user = match ensure_admin(&state, &jar, lang) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -628,7 +869,7 @@ async fn config_regenerate_key_handler(
     headers: HeaderMap,
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
-    let user = match ensure_authenticated(&state, &jar, lang) {
+    let user = match ensure_admin(&state, &jar, lang) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -651,7 +892,7 @@ async fn config_coordinator_handler(
     Form(form): Form<CoordinatorForm>,
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
-    let user = match ensure_authenticated(&state, &jar, lang) {
+    let user = match ensure_admin(&state, &jar, lang) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -688,7 +929,7 @@ async fn config_coordinator_remove_handler(
     headers: HeaderMap,
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
-    let user = match ensure_authenticated(&state, &jar, lang) {
+    let user = match ensure_admin(&state, &jar, lang) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -706,7 +947,7 @@ async fn config_report_now_handler(
     headers: HeaderMap,
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
-    let user = match ensure_authenticated(&state, &jar, lang) {
+    let user = match ensure_admin(&state, &jar, lang) {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -753,6 +994,7 @@ async fn render_config(
         coordinator_urls: &coordinator_urls,
         report_interval: REPORT_INTERVAL_SECS,
         current_username: &user.username,
+        is_admin: user.is_admin(),
         is_coordinator: is_coordinator_mode(&config),
         active: "config",
         lang_code: lang.code(),
@@ -773,7 +1015,7 @@ async fn nodes_handler(
 ) -> Response {
     let (jar, lang) = resolve_language(jar, &query);
 
-    let user = match ensure_authenticated(&state, &jar, lang) {
+    let user = match ensure_admin(&state, &jar, lang) {
         Ok(user) => user,
         Err(response) => return (jar, response).into_response(),
     };
@@ -807,6 +1049,7 @@ async fn nodes_handler(
         nodes: &nodes,
         coordinator_urls: &coordinator_urls,
         current_username: &user.username,
+        is_admin: user.is_admin(),
         is_coordinator: true,
         active: "nodes",
         lang_code: lang.code(),
@@ -827,7 +1070,7 @@ async fn node_remove_handler(
     Path(node_id): Path<i64>,
 ) -> Response {
     let lang = current_lang(&jar, &LangQuery::default());
-    if let Err(response) = ensure_authenticated(&state, &jar, lang) {
+    if let Err(response) = ensure_admin(&state, &jar, lang) {
         return response;
     }
 
@@ -1074,6 +1317,29 @@ fn ensure_authenticated(
             &err.to_string(),
         )),
     }
+}
+
+/// Exige una sesion con perfil administrador; en otro caso responde 403.
+fn ensure_admin(
+    state: &AppState,
+    jar: &CookieJar,
+    lang: Lang,
+) -> std::result::Result<AuthenticatedUser, Response> {
+    let user = ensure_authenticated(state, jar, lang)?;
+    if user.is_admin() {
+        return Ok(user);
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        tr(lang, "Tu perfil no permite esta accion.", "Your profile does not allow this action."),
+    )
+        .into_response())
+}
+
+/// Valida un id o nombre de contenedor antes de usarlo en la API de Docker.
+fn is_valid_container_ref(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
 fn get_authenticated_user(state: &AppState, jar: &CookieJar) -> Result<Option<AuthenticatedUser>> {

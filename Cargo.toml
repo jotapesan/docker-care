@@ -11,6 +11,7 @@ axum = "0.7"
 axum-extra = { version = "0.9", features = ["cookie"] }
 bollard = "0.17"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = "0.3"
 html-escape = "0.2"
 if-addrs = "0.16.0"
 rand = "0.8"
